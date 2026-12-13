@@ -27,6 +27,9 @@ export const metadata: Metadata = {
   title: 'Shaikh Abdul Baset — Official Website & Portfolio',
   description:
     'Official personal website, ventures showcase, professional timeline, and published writings of Shaikh Abdul Baset.',
+  authors: [{ name: 'Shaikh Abdul Baset' }],
+  creator: 'Shaikh Abdul Baset',
+  publisher: 'Shaikh Abdul Baset',
   openGraph: {
     title: 'Shaikh Abdul Baset — Official Website & Portfolio',
     description:

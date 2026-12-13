@@ -1,7 +1,9 @@
 {
   "name": "lifeos-personal-command-dashboard",
-  "version": "1.0.0",
+  "version": "2.2.0",
   "private": true,
+  "license": "UNLICENSED",
+  "author": "Shaikh Abdul Baset",
   "type": "module",
   "description": "Dynamic Personal Life & Business Command Dashboard powered by Next.js App Router, Tailwind CSS v4, Vercel, and Google Apps Script",
   "scripts": {

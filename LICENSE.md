@@ -1,21 +1,31 @@
-MIT License
+# Proprietary License — All Rights Reserved
 
-Copyright (c) 2026 Shaikh Abdul Baset
+**Copyright © 2026 Shaikh Abdul Baset. All Rights Reserved.**
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+## Exclusive Ownership & Notice of No License
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This repository and all of its contents—including, without limitation, all source code, backend scripts (`apps-script/Code.gs`), architecture, API specifications, UI designs, layouts, stylesheets, copy, documentation, and digital assets (collectively, the **"Software"**)—are the exclusive intellectual property of **Shaikh Abdul Baset** (the **"Author"**).
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Although this repository is publicly visible on GitHub for portfolio and architectural showcase purposes, **public visibility does NOT constitute an open-source license or a grant of any rights**.
+
+## Strict Restrictions (Zero Permissions Granted)
+
+Without prior, explicit, written permission signed by **Shaikh Abdul Baset**, **no individual, organization, or automated system is permitted** to:
+
+1. **Copy, Reproduce, or Clone for Reuse**: Copy, reproduce, mirror, or archive any portion of the Software for personal, educational, commercial, or non-commercial use.
+2. **Modify or Create Derivative Works**: Alter, adapt, translate, reverse-engineer, decompile, or build derivative works based on the Software or its architecture.
+3. **Distribute, Publish, or Sublicense**: Redistribute, republish, sell, rent, lease, lend, assign, or sublicense the Software in whole or in part.
+4. **Deploy or Host**: Deploy, host, or operate any instance of this application, its frontend, its API routes, or its Google Apps Script bridge on any server, cloud platform, or personal account.
+5. **AI / Automated Training**: Scrape, index, or use any portion of this codebase or content to train machine learning or artificial intelligence models.
+
+## Permitted Viewing Only
+
+Subject to GitHub's Terms of Service, third parties are permitted **solely to view** the repository on GitHub for personal inspection and evaluation of the Author's work. No other rights, express or implied, are granted.
+
+## Disclaimer of Warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM UNAUTHORIZED ACCESS TO OR USE OF THE SOFTWARE.
+
+## Permissions & Licensing Inquiries
+
+To request written permission or report unauthorized use, contact **Shaikh Abdul Baset** directly through the official channels published on the Author's website.

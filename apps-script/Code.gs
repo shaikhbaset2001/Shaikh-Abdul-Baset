@@ -1,7 +1,9 @@
 /**
  * ============================================================================
  * LifeOS Personal & Business Command Center — Google Apps Script Bridge (Code.gs)
- * Author: Shaikh Abdul Baset
+ * Copyright (c) 2026 Shaikh Abdul Baset. All Rights Reserved.
+ * Proprietary & Confidential: Unauthorized copying, modification, deployment,
+ * or distribution of this script is strictly prohibited without written permission.
  * ============================================================================
  *
  * SETUP INSTRUCTIONS:
