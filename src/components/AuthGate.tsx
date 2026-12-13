@@ -44,8 +44,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     try {
       const res = await loginAdmin(password);
       if (!res.ok) {
-        if (res.locked && res.retryAfterSeconds) {
-          const mins = Math.ceil(res.retryAfterSeconds / 60);
+        if (res.locked && res.retryAfterSec) {
+          const mins = Math.ceil(res.retryAfterSec / 60);
           setError(
             lang === 'bn'
               ? `একাধিক ভুল প্রচেষ্টার কারণে লগইন সাময়িকভাবে লক করা হয়েছে। ${mins} মিনিট পর আবার চেষ্টা করুন।`

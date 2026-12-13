@@ -9,12 +9,18 @@ import {
   Wallet,
 } from 'lucide-react';
 import { pickLabel } from '../i18n/translations';
+import {
+  convertCurrency,
+  formatMoneyValue,
+  getCurrencies,
+  getLayoutPreferences,
+} from '../lib/systemConfig';
 import type { ActiveNavId, LifeOSBundle, LangMode } from '../types/lifeos';
 
 interface OverviewViewProps {
   lang: LangMode;
   bundle: LifeOSBundle;
-  displayCurrency: 'BDT' | 'USD';
+  displayCurrency: string;
   onNavigate: (nav: ActiveNavId) => void;
   onToggleHabitToday: (habitId: string) => void;
   onCreateWorkspace?: () => void;
@@ -30,22 +36,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 }) => {
   const today = new Date().toISOString().slice(0, 10);
   const currentMonth = today.slice(0, 7);
-  const usdRate = Number(bundle.config.usd_to_bdt_rate) || 120;
+  const currencies = getCurrencies(bundle.config);
+  const layoutPrefs = getLayoutPreferences(bundle.config);
 
-  const toDisplayCurrency = (amount: number, currency: string): number => {
-    if (currency === displayCurrency) return amount;
-    if (currency === 'USD' && displayCurrency === 'BDT') return amount * usdRate;
-    if (currency === 'BDT' && displayCurrency === 'USD') return amount / usdRate;
-    return amount;
-  };
+  const toDisplayCurrency = (amount: number, currency: string): number =>
+    convertCurrency(amount, currency, displayCurrency, currencies);
 
-  const formatMoney = (val: number): string => {
-    const symbol = displayCurrency === 'BDT' ? '৳' : '$';
-    return `${symbol}${val.toLocaleString(undefined, {
-      minimumFractionDigits: displayCurrency === 'USD' ? 2 : 0,
-      maximumFractionDigits: displayCurrency === 'USD' ? 2 : 0,
-    })}`;
-  };
+  const formatMoney = (val: number): string =>
+    formatMoneyValue(val, displayCurrency, currencies);
 
   // Habits today
   const activeHabits = bundle.habits.filter((h) => String(h.active) !== 'false');
@@ -112,10 +110,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   const activeWorkspaces = bundle.workspaces.filter((w) => w.status !== 'deleted' && w.status !== 'archived');
 
-  return (
-    <div className="space-y-8">
-      {/* Top KPI Row */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+  const kpisSection = (
+    <div key="kpis" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-950">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
             <span>{lang === 'bn' ? 'আজকের হ্যাবিট' : "Today's Habits"}</span>
@@ -176,9 +172,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </p>
         </div>
       </div>
+  );
 
-      {/* Main Two-Column Grid: Today's Habits + Today's Time Blocks */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+  const todaySplitSection = (
+    <div key="today_split" className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
@@ -314,9 +311,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           )}
         </div>
       </div>
+  );
 
-      {/* Dynamic Workspaces Directory */}
-      <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
+  const workspacesSection = (
+    <div key="workspaces" className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-bold text-slate-900 dark:text-white">
             {lang === 'bn'
@@ -391,6 +389,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
         )}
       </div>
+  );
+
+  const sectionsMap = {
+    kpis: kpisSection,
+    today_split: todaySplitSection,
+    workspaces: workspacesSection,
+  };
+
+  return (
+    <div className="space-y-8">
+      {layoutPrefs.overviewSectionOrder.map((secId) => sectionsMap[secId])}
     </div>
   );
 };

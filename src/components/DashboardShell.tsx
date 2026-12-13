@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Flame,
@@ -8,11 +8,13 @@ import {
   Globe,
   Layers,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Moon,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   Sun,
   Wallet,
@@ -21,13 +23,20 @@ import {
 import {
   bootstrapLifeOS,
   callGas,
+  clearStepUpToken,
   fetchAuthStatus,
+  isStepUpActive,
   setAuthToken,
 } from '@/lib/api';
+import {
+  getInactivityTimeoutMinutes,
+  getLayoutPreferences,
+} from '@/lib/systemConfig';
 import { WorkspaceIcon } from '@/lib/workspaceIcons';
 import { pickLabel, t } from '@/i18n/translations';
 import type {
   ActiveNavId,
+  CoreNavId,
   LangMode,
   LifeOSBundle,
   MediaItem,
@@ -46,6 +55,13 @@ import { MediaVaultView } from '@/components/MediaVaultView';
 import { PublicSocialHubView } from '@/components/PublicSocialHubView';
 import { WorkspaceModal } from '@/components/WorkspaceModal';
 import { SidebarGroupModal } from '@/components/SidebarGroupModal';
+import { SettingsView, type StepUpRequestOptions } from '@/components/SettingsView';
+import { StepUpModal } from '@/components/StepUpModal';
+import { GlobalSearchModal } from '@/components/GlobalSearchModal';
+
+interface InternalStepUpState extends StepUpRequestOptions {
+  onCancel?: () => void;
+}
 
 export function DashboardShell() {
   const router = useRouter();
@@ -54,6 +70,7 @@ export function DashboardShell() {
 
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
+  const [hasPin, setHasPin] = useState(false);
   const [envPasswordConfigured, setEnvPasswordConfigured] = useState(false);
   const [missingEnv, setMissingEnv] = useState<string[]>([]);
 
@@ -66,16 +83,22 @@ export function DashboardShell() {
   const [gasError, setGasError] = useState('');
   const [bundle, setBundle] = useState<LifeOSBundle | null>(null);
   const [toastMsg, setToastMsg] = useState('');
-  const [displayCurrency, setDisplayCurrency] = useState<'BDT' | 'USD'>('BDT');
+  const [displayCurrency, setDisplayCurrency] = useState<string>('BDT');
   const [showWorkspaceModal, setShowWorkspaceModal] = useState(false);
   const [workspaceDefaultCategory, setWorkspaceDefaultCategory] = useState<string>('life');
   const [showGroupModal, setShowGroupModal] = useState(false);
+  const [showGlobalSearch, setShowGlobalSearch] = useState(false);
+  const [pendingStepUp, setPendingStepUp] = useState<InternalStepUpState | null>(null);
+
+  const currencyInitializedRef = useRef(false);
+  const langOverrideRef = useRef(false);
 
   useEffect(() => {
     try {
       const savedLang = localStorage.getItem('lifeos-lang');
       if (savedLang === 'en' || savedLang === 'bn') {
         setLang(savedLang);
+        langOverrideRef.current = true;
       }
       if (document.documentElement.classList.contains('dark')) {
         setTheme('dark');
@@ -85,10 +108,10 @@ export function DashboardShell() {
     }
   }, []);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
-    setTimeout(() => setToastMsg(''), 3000);
-  };
+    setTimeout(() => setToastMsg(''), 3500);
+  }, []);
 
   const toggleTheme = () => {
     const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
@@ -104,6 +127,16 @@ export function DashboardShell() {
 
   const toggleLang = () => {
     const next: LangMode = lang === 'bn' ? 'en' : 'bn';
+    langOverrideRef.current = true;
+    setLang(next);
+    try {
+      localStorage.setItem('lifeos-lang', next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const applyDefaultLang = (next: LangMode) => {
     setLang(next);
     try {
       localStorage.setItem('lifeos-lang', next);
@@ -116,6 +149,7 @@ export function DashboardShell() {
     try {
       const status = await fetchAuthStatus();
       setAuthenticated(status.authenticated);
+      setHasPin(Boolean(status.hasPin));
       setEnvPasswordConfigured(status.envPasswordConfigured);
       setMissingEnv(status.missingEnv || []);
       setAuthChecked(true);
@@ -139,8 +173,16 @@ export function DashboardShell() {
       } else if (res.data) {
         setGasNotConfigured(false);
         setBundle(res.data);
-        if (res.data.config?.default_currency === 'USD') {
-          setDisplayCurrency('USD');
+        setHasPin(res.data.config?.security_pin_enabled === 'true');
+        if (!currencyInitializedRef.current && res.data.config?.default_currency) {
+          setDisplayCurrency(res.data.config.default_currency.toUpperCase());
+          currencyInitializedRef.current = true;
+        }
+        if (
+          !langOverrideRef.current &&
+          (res.data.config?.default_lang === 'en' || res.data.config?.default_lang === 'bn')
+        ) {
+          setLang(res.data.config.default_lang);
         }
       }
     } catch {
@@ -161,15 +203,19 @@ export function DashboardShell() {
   }, [authenticated, syncData]);
 
   const handleLogout = useCallback(() => {
+    clearStepUpToken();
     setAuthToken(null);
     setAuthenticated(false);
+    setPendingStepUp(null);
+    setShowGlobalSearch(false);
     setBundle(null);
   }, []);
 
-  // 15-minute inactivity auto-logout safeguard
+  // Configurable inactivity auto-logout safeguard
   useEffect(() => {
     if (!authenticated) return;
-    const INACTIVITY_LIMIT_MS = 15 * 60 * 1000;
+    const mins = getInactivityTimeoutMinutes(bundle?.config || {});
+    const INACTIVITY_LIMIT_MS = mins * 60 * 1000;
     let timerId: ReturnType<typeof setTimeout> = setTimeout(() => {
       handleLogout();
     }, INACTIVITY_LIMIT_MS);
@@ -188,37 +234,175 @@ export function DashboardShell() {
       clearTimeout(timerId);
       activityEvents.forEach((evt) => window.removeEventListener(evt, resetTimer));
     };
-  }, [authenticated, handleLogout]);
+  }, [authenticated, bundle?.config, handleLogout]);
+
+  // Global search keyboard shortcut (Ctrl+K / Cmd+K)
+  useEffect(() => {
+    if (!authenticated || !bundle) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowGlobalSearch((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authenticated, bundle]);
+
+  const requestStepUp = useCallback((opts: StepUpRequestOptions) => {
+    if (isStepUpActive() && !opts.confirmPhrase) {
+      void opts.onExecute();
+      return;
+    }
+    setPendingStepUp(opts);
+  }, []);
+
+  const runWithStepUpResult = useCallback(
+    (
+      opts: Omit<StepUpRequestOptions, 'onExecute'>,
+      fn: () => Promise<boolean>,
+    ): Promise<boolean> => {
+      if (isStepUpActive() && !opts.confirmPhrase) {
+        return fn();
+      }
+      return new Promise<boolean>((resolve) => {
+        setPendingStepUp({
+          ...opts,
+          onExecute: async () => {
+            const ok = await fn();
+            resolve(ok);
+          },
+          onCancel: () => {
+            resolve(false);
+          },
+        });
+      });
+    },
+    [],
+  );
 
   const handleUpsertRow = async (
     sheetName: string,
     row: Record<string, unknown>,
   ): Promise<boolean> => {
-    setSaving(true);
-    try {
-      const res = await callGas('upsertRow', { sheetName, row });
-      if (!res.ok) {
-        showToast(res.error || 'Failed to save row.');
-        return false;
+    const exec = async (): Promise<boolean> => {
+      setSaving(true);
+      try {
+        const res = await callGas('upsertRow', { sheetName, row });
+        if (!res.ok) {
+          showToast(res.error || 'Failed to save row.');
+          return false;
+        }
+        await syncData();
+        showToast(lang === 'bn' ? 'সংরক্ষিত হয়েছে' : 'Saved to Google Sheet');
+        return true;
+      } finally {
+        setSaving(false);
       }
-      await syncData();
-      showToast(lang === 'bn' ? 'সংরক্ষিত হয়েছে' : 'Saved to Google Sheet');
-      return true;
-    } finally {
-      setSaving(false);
+    };
+
+    if (sheetName === 'Finance_Accounts') {
+      return runWithStepUpResult(
+        {
+          title: lang === 'bn' ? 'ফাইন্যান্সিয়াল অ্যাকাউন্ট আপডেট' : 'Modify Financial Account',
+          description:
+            lang === 'bn'
+              ? 'ফাইন্যান্সিয়াল অ্যাকাউন্ট তৈরি বা পরিবর্তনের জন্য সিকিউরিটি যাচাই প্রয়োজন।'
+              : 'Step-up security verification is required to create or edit financial accounts.',
+          actionLabel: 'upsert_finance_account',
+        },
+        exec,
+      );
     }
+
+    return exec();
   };
 
   const handleDeleteRow = async (sheetName: string, id: string): Promise<boolean> => {
+    const exec = async (): Promise<boolean> => {
+      setSaving(true);
+      try {
+        const res = await callGas('deleteRow', { sheetName, id });
+        if (!res.ok) {
+          showToast(res.error || 'Delete failed.');
+          return false;
+        }
+        await syncData();
+        showToast(lang === 'bn' ? 'মুছে ফেলা হয়েছে' : 'Deleted');
+        return true;
+      } finally {
+        setSaving(false);
+      }
+    };
+
+    if (sheetName === 'Finance_Accounts') {
+      return runWithStepUpResult(
+        {
+          title: lang === 'bn' ? 'অ্যাকাউন্ট ডিলিট করুন' : 'Delete Financial Account',
+          description:
+            lang === 'bn'
+              ? 'ফাইন্যান্সিয়াল অ্যাকাউন্টটি স্থায়ীভাবে মুছে ফেলতে নিশ্চিত করুন।'
+              : 'Confirm to permanently remove this financial account.',
+          actionLabel: 'delete_finance_account',
+          confirmPhrase: 'DELETE',
+          dangerMode: true,
+        },
+        exec,
+      );
+    }
+
+    return exec();
+  };
+
+  const handleBulkDeleteRows = (sheetName: string, ids: string[]) => {
+    if (ids.length === 0) return;
+    requestStepUp({
+      title: lang === 'bn' ? `বাল্ক ডিলিট (${ids.length}টি)` : `Bulk Delete (${ids.length} rows)`,
+      description:
+        lang === 'bn'
+          ? `${sheetName} থেকে নির্বাচিত ${ids.length}টি রেকর্ড স্থায়ীভাবে মুছে ফেলা হবে।`
+          : `Permanently delete ${ids.length} selected record(s) from ${sheetName}.`,
+      actionLabel: `bulk_delete_${sheetName}`,
+      confirmPhrase: 'DELETE',
+      dangerMode: true,
+      onExecute: async () => {
+        setSaving(true);
+        try {
+          const res = await callGas('bulkDeleteRows', { sheetName, ids });
+          if (!res.ok) {
+            showToast(res.error || 'Bulk delete failed');
+            return;
+          }
+          await syncData();
+          showToast(
+            lang === 'bn'
+              ? `${ids.length}টি রেকর্ড মুছে ফেলা হয়েছে`
+              : `Deleted ${ids.length} records`,
+          );
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
+  };
+
+  const handleBulkUpdateRows = async (
+    sheetName: string,
+    ids: string[],
+    updates: Record<string, unknown>,
+  ): Promise<boolean> => {
+    if (ids.length === 0) return false;
     setSaving(true);
     try {
-      const res = await callGas('deleteRow', { sheetName, id });
+      const res = await callGas('bulkUpdateRows', { sheetName, ids, updates });
       if (!res.ok) {
-        showToast(res.error || 'Delete failed.');
+        showToast(res.error || 'Bulk update failed');
         return false;
       }
       await syncData();
-      showToast(lang === 'bn' ? 'মুছে ফেলা হয়েছে' : 'Deleted');
+      showToast(
+        lang === 'bn' ? `${ids.length}টি রেকর্ড আপডেট হয়েছে` : `Updated ${ids.length} records`,
+      );
       return true;
     } finally {
       setSaving(false);
@@ -277,6 +461,11 @@ export function DashboardShell() {
         return false;
       }
       await syncData();
+      showToast(
+        lang === 'bn'
+          ? 'ডোমেইন ও ড্রাইভ ফোল্ডার আপডেট হয়েছে'
+          : 'Workspace & Drive folder updated',
+      );
       return true;
     } finally {
       setSaving(false);
@@ -286,44 +475,135 @@ export function DashboardShell() {
   const handleArchiveWorkspace = async (id: string): Promise<boolean> => {
     setSaving(true);
     try {
-      const res = await callGas('deleteWorkspace', { id });
+      const res = await callGas('deleteWorkspace', { id, hardDelete: false });
       if (!res.ok) {
         showToast(res.error || 'Archive failed');
         return false;
       }
       setActiveNav('overview');
       await syncData();
+      showToast(lang === 'bn' ? 'ডোমেইন আর্কাইভ করা হয়েছে' : 'Workspace archived');
       return true;
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSaveSchemaField = async (field: Partial<SchemaField>): Promise<boolean> => {
+  const handleRestoreWorkspace = async (id: string): Promise<boolean> => {
     setSaving(true);
     try {
-      const res = await callGas('saveSchemaField', field as Record<string, unknown>);
+      const res = await callGas('restoreWorkspace', { id });
       if (!res.ok) {
-        showToast(res.error || 'Schema save failed');
+        showToast(res.error || 'Restore failed');
         return false;
       }
       await syncData();
+      showToast(lang === 'bn' ? 'ওয়ার্কস্পেস ও ড্রাইভ রিস্টোর হয়েছে' : 'Workspace restored');
       return true;
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDeleteSchemaField = async (id: string): Promise<boolean> => {
-    setSaving(true);
-    try {
-      const res = await callGas('deleteSchemaField', { id });
-      if (!res.ok) return false;
-      await syncData();
-      return true;
-    } finally {
-      setSaving(false);
-    }
+  const handlePermanentDeleteWorkspace = (ws: Workspace) => {
+    const confirmName = (ws.name_en || ws.name_bn || 'DELETE').trim();
+    requestStepUp({
+      title: lang === 'bn' ? 'ওয়ার্কস্পেস স্থায়ীভাবে ডিলিট করুন' : 'Permanently Delete Workspace',
+      description:
+        lang === 'bn'
+          ? `"${pickLabel(lang, ws.name_bn, ws.name_en)}" ওয়ার্কস্পেস, এর Google Sheet ট্যাব ("${ws.sheet_tab}") এবং Google Drive ফোল্ডার স্থায়ীভাবে মুছে ফেলা হবে। এটি আর ফেরত আনা যাবে না।`
+          : `Permanently purge "${pickLabel(lang, ws.name_bn, ws.name_en)}", its Sheet tab ("${ws.sheet_tab}"), and trash its Google Drive folder.`,
+      actionLabel: `permanent_delete_ws_${ws.id}`,
+      confirmPhrase: confirmName,
+      dangerMode: true,
+      onExecute: async () => {
+        setSaving(true);
+        try {
+          const res = await callGas('deleteWorkspace', { id: ws.id, hardDelete: true });
+          if (!res.ok) {
+            showToast(res.error || 'Permanent delete failed');
+            return;
+          }
+          if (activeNav === `ws:${ws.id}`) {
+            setActiveNav('overview');
+          }
+          await syncData();
+          showToast(
+            lang === 'bn'
+              ? 'ওয়ার্কস্পেস, শিট ট্যাব ও ড্রাইভ ফোল্ডার স্থায়ীভাবে মুছে ফেলা হয়েছে'
+              : 'Workspace, Sheet tab & Drive folder permanently deleted',
+          );
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
+  };
+
+  const handleSaveSchemaField = async (
+    field: Partial<SchemaField> & { old_field_key?: string },
+  ): Promise<boolean> => {
+    return runWithStepUpResult(
+      {
+        title: lang === 'bn' ? 'ডাইনামিক স্কিমা পরিবর্তন' : 'Save Workspace Schema Field',
+        description:
+          lang === 'bn'
+            ? 'কাস্টম ফিল্ড যোগ বা এডিট করলে Google Sheet-এর কলাম হেডারও আপডেট হবে।'
+            : 'Saving schema changes modifies the live Google Sheet column structure.',
+        actionLabel: 'save_schema_field',
+      },
+      async () => {
+        setSaving(true);
+        try {
+          const res = await callGas('saveSchemaField', field as Record<string, unknown>);
+          if (!res.ok) {
+            showToast(res.error || 'Schema save failed');
+            return false;
+          }
+          await syncData();
+          showToast(lang === 'bn' ? 'স্কিমা সংরক্ষিত হয়েছে' : 'Schema updated');
+          return true;
+        } finally {
+          setSaving(false);
+        }
+      },
+    );
+  };
+
+  const handleDeleteSchemaField = async (
+    id: string,
+    deleteColumn = false,
+  ): Promise<boolean> => {
+    return runWithStepUpResult(
+      {
+        title: lang === 'bn' ? 'স্কিমা ফিল্ড ডিলিট' : 'Delete Schema Field',
+        description: deleteColumn
+          ? lang === 'bn'
+            ? 'ফিল্ডটি এবং এর Google Sheet কলাম স্থায়ীভাবে মুছে ফেলা হবে।'
+            : 'Delete this field definition AND permanently drop its Google Sheet column.'
+          : lang === 'bn'
+            ? 'এই ফিল্ডের ডেফিনিশন মুছে ফেলা হবে (শিটের কলাম অক্ষত থাকবে)।'
+            : 'Remove this field definition from the workspace schema.',
+        actionLabel: 'delete_schema_field',
+        confirmPhrase: deleteColumn ? 'DELETE' : undefined,
+        dangerMode: deleteColumn,
+      },
+      async () => {
+        setSaving(true);
+        try {
+          const res = await callGas('deleteSchemaField', { id, deleteColumn });
+          if (!res.ok) {
+            showToast(res.error || 'Schema delete failed');
+            return false;
+          }
+          await syncData();
+          showToast(lang === 'bn' ? 'ফিল্ড মুছে ফেলা হয়েছে' : 'Field removed');
+          return true;
+        } finally {
+          setSaving(false);
+        }
+      },
+    );
   };
 
   const handleUploadMedia = async (payload: {
@@ -349,6 +629,28 @@ export function DashboardShell() {
     }
   };
 
+  const handleUpdateMedia = async (payload: {
+    id: string;
+    file_name: string;
+    workspace_id: string;
+    tags: string;
+    is_public: boolean;
+  }): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const res = await callGas('updateMedia', payload);
+      if (!res.ok) {
+        showToast(res.error || 'Media update failed');
+        return false;
+      }
+      await syncData();
+      showToast(lang === 'bn' ? 'মিডিয়া আপডেট হয়েছে' : 'Media updated & synced with Drive');
+      return true;
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleDeleteMedia = async (item: MediaItem): Promise<boolean> => {
     setSaving(true);
     try {
@@ -356,37 +658,105 @@ export function DashboardShell() {
         id: item.id,
         driveFileId: item.drive_file_id,
       });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        showToast(res.error || 'Delete media failed');
+        return false;
+      }
       await syncData();
+      showToast(lang === 'bn' ? 'ফাইল ডিলিট হয়েছে' : 'Media moved to Drive Trash');
       return true;
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleBulkDeleteMedia = (items: MediaItem[]) => {
+    if (items.length === 0) return;
+    requestStepUp({
+      title: lang === 'bn' ? `বাল্ক মিডিয়া ডিলিট (${items.length}টি)` : `Bulk Delete Media (${items.length})`,
+      description:
+        lang === 'bn'
+          ? `নির্বাচিত ${items.length}টি ফাইল Google Drive-এর Trash-এ পাঠানো হবে এবং ইনডেক্স থেকে মুছে ফেলা হবে।`
+          : `Move ${items.length} selected file(s) to Google Drive Trash and remove from Media Index.`,
+      actionLabel: 'bulk_delete_media',
+      confirmPhrase: 'DELETE',
+      dangerMode: true,
+      onExecute: async () => {
+        setSaving(true);
+        try {
+          for (const item of items) {
+            await callGas('deleteMedia', {
+              id: item.id,
+              driveFileId: item.drive_file_id,
+            });
+          }
+          await syncData();
+          showToast(
+            lang === 'bn'
+              ? `${items.length}টি মিডিয়া ফাইল ট্র্যাশে পাঠানো হয়েছে`
+              : `Moved ${items.length} files to Drive Trash`,
+          );
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
   };
 
   const handleUpdateConfig = async (updates: Record<string, string>): Promise<boolean> => {
-    setSaving(true);
-    try {
-      const res = await callGas('updateConfig', updates);
-      if (!res.ok) return false;
-      await syncData();
-      showToast(lang === 'bn' ? 'সেটিংস আপডেট হয়েছে' : 'Config updated');
-      return true;
-    } finally {
-      setSaving(false);
-    }
+    return runWithStepUpResult(
+      {
+        title: lang === 'bn' ? 'সিস্টেম কনফিগারেশন আপডেট' : 'Update System Configuration',
+        description:
+          lang === 'bn'
+            ? 'সিস্টেম কনফিগারেশন, মুদ্রা বা লেআউট পরিবর্তন করতে যাচাই প্রয়োজন।'
+            : 'Verify your credentials to update system configuration or exchange rates.',
+        actionLabel: 'update_system_config',
+      },
+      async () => {
+        setSaving(true);
+        try {
+          const res = await callGas('updateConfig', updates);
+          if (!res.ok) {
+            showToast(res.error || 'Config update failed');
+            return false;
+          }
+          await syncData();
+          showToast(lang === 'bn' ? 'সেটিংস আপডেট হয়েছে' : 'Configuration updated');
+          return true;
+        } finally {
+          setSaving(false);
+        }
+      },
+    );
   };
 
   const handleUpdatePublicProfile = async (profile: Record<string, string>): Promise<boolean> => {
-    setSaving(true);
-    try {
-      const res = await callGas('updatePublicProfile', profile);
-      if (!res.ok) return false;
-      await syncData();
-      return true;
-    } finally {
-      setSaving(false);
-    }
+    return runWithStepUpResult(
+      {
+        title: lang === 'bn' ? 'পাবলিক প্রোফাইল আপডেট' : 'Update Public Profile',
+        description:
+          lang === 'bn'
+            ? 'পাবলিক পোর্টফোলিও প্রোফাইলের তথ্য পরিবর্তন করতে সিকিউরিটি যাচাই প্রয়োজন।'
+            : 'Step-up security verification is required to publish profile changes.',
+        actionLabel: 'update_public_profile',
+      },
+      async () => {
+        setSaving(true);
+        try {
+          const res = await callGas('updatePublicProfile', profile);
+          if (!res.ok) {
+            showToast(res.error || 'Public profile update failed');
+            return false;
+          }
+          await syncData();
+          showToast(lang === 'bn' ? 'পাবলিক প্রোফাইল আপডেট হয়েছে' : 'Public profile updated');
+          return true;
+        } finally {
+          setSaving(false);
+        }
+      },
+    );
   };
 
   const openPublicRoute = () => {
@@ -411,11 +781,26 @@ export function DashboardShell() {
         onToggleTheme={toggleTheme}
         onAuthenticated={() => {
           setAuthenticated(true);
+          void loadAuthAndBootstrap();
         }}
         onOpenPublic={openPublicRoute}
       />
     );
   }
+
+  const brandTitle =
+    pickLabel(lang, bundle?.config?.app_title_bn, bundle?.config?.app_title_en) || t(lang, 'brand');
+
+  const layoutPrefs = getLayoutPreferences(bundle?.config || {});
+
+  const coreNavMeta: Record<CoreNavId, { icon: typeof LayoutDashboard; label: string }> = {
+    overview: { icon: LayoutDashboard, label: t(lang, 'overview') },
+    discipline: { icon: Flame, label: t(lang, 'discipline') },
+    finance: { icon: Wallet, label: t(lang, 'finance') },
+    media: { icon: FolderOpen, label: t(lang, 'media') },
+    public_hub: { icon: Globe, label: t(lang, 'publicHub') },
+    settings: { icon: Settings, label: t(lang, 'settings') },
+  };
 
   const sidebarGroups: SidebarGroup[] = (
     bundle?.sidebarGroups && bundle.sidebarGroups.length > 0
@@ -444,7 +829,9 @@ export function DashboardShell() {
 
   const knownGroupSlugs = new Set(sidebarGroups.map((g) => g.slug));
   const orphanWorkspaces = activeWorkspaces.filter(
-    (w) => !knownGroupSlugs.has(w.category) && !(w.category === 'project' && knownGroupSlugs.has('business')),
+    (w) =>
+      !knownGroupSlugs.has(w.category) &&
+      !(w.category === 'project' && knownGroupSlugs.has('business')),
   );
 
   const openNewWorkspaceModal = (categorySlug: string) => {
@@ -465,15 +852,15 @@ export function DashboardShell() {
     if (activeNav === 'settings') return t(lang, 'settings');
     if (selectedWorkspace)
       return pickLabel(lang, selectedWorkspace.name_bn, selectedWorkspace.name_en);
-    return t(lang, 'brand');
+    return brandTitle;
   })();
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between border-r border-slate-200 bg-slate-50 px-3 py-5 dark:border-slate-800 dark:bg-slate-950">
       <div className="space-y-6 overflow-y-auto">
         <div className="flex items-center justify-between px-2">
-          <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
-            {t(lang, 'brand')}
+          <span className="truncate text-base font-bold tracking-tight text-slate-900 dark:text-white">
+            {brandTitle}
           </span>
           <button
             type="button"
@@ -485,24 +872,16 @@ export function DashboardShell() {
         </div>
 
         <nav className="space-y-1">
-          {(
-            [
-              { id: 'overview', icon: LayoutDashboard, label: t(lang, 'overview') },
-              { id: 'discipline', icon: Flame, label: t(lang, 'discipline') },
-              { id: 'finance', icon: Wallet, label: t(lang, 'finance') },
-              { id: 'media', icon: FolderOpen, label: t(lang, 'media') },
-              { id: 'public_hub', icon: Globe, label: t(lang, 'publicHub') },
-              { id: 'settings', icon: Settings, label: t(lang, 'settings') },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = activeNav === item.id;
+          {layoutPrefs.coreNavOrder.map((navId) => {
+            const meta = coreNavMeta[navId];
+            const Icon = meta.icon;
+            const active = activeNav === navId;
             return (
               <button
-                key={item.id}
+                key={navId}
                 type="button"
                 onClick={() => {
-                  setActiveNav(item.id);
+                  setActiveNav(navId);
                   setSidebarOpen(false);
                 }}
                 className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
@@ -512,7 +891,7 @@ export function DashboardShell() {
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
+                <span className="truncate">{meta.label}</span>
               </button>
             );
           })}
@@ -522,7 +901,9 @@ export function DashboardShell() {
           const groupSpaces = activeWorkspaces.filter(
             (w) =>
               w.category === grp.slug ||
-              (grp.slug === 'business' && w.category === 'project' && !knownGroupSlugs.has('project')),
+              (grp.slug === 'business' &&
+                w.category === 'project' &&
+                !knownGroupSlugs.has('project')),
           );
 
           return (
@@ -670,6 +1051,21 @@ export function DashboardShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {bundle && !gasNotConfigured && (
+              <button
+                type="button"
+                onClick={() => setShowGlobalSearch(true)}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">
+                  {lang === 'bn' ? 'সার্চ' : 'Search'}
+                </span>
+                <kbd className="hidden sm:inline font-mono text-[10px] text-slate-400">
+                  ⌘K
+                </kbd>
+              </button>
+            )}
             <button
               type="button"
               onClick={openPublicRoute}
@@ -695,6 +1091,15 @@ export function DashboardShell() {
             </button>
             <button
               type="button"
+              onClick={handleLogout}
+              aria-label={lang === 'bn' ? 'স্ক্রিন লক' : 'Lock screen'}
+              title={lang === 'bn' ? 'স্ক্রিন লক' : 'Lock screen'}
+              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+            >
+              <Lock className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={syncData}
               disabled={loadingData}
               className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-600 whitespace-nowrap shrink-0 cursor-pointer"
@@ -712,7 +1117,7 @@ export function DashboardShell() {
             </div>
           )}
 
-          {activeNav === 'settings' || gasNotConfigured || !bundle ? (
+          {gasNotConfigured || !bundle ? (
             loadingData && !gasNotConfigured ? (
               <div className="space-y-4">
                 <div className="h-28 animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" />
@@ -748,6 +1153,8 @@ export function DashboardShell() {
                   saving={saving}
                   onUpsertRow={handleUpsertRow}
                   onDeleteRow={handleDeleteRow}
+                  onBulkDeleteRows={handleBulkDeleteRows}
+                  onBulkUpdateRows={handleBulkUpdateRows}
                   onToggleHabitLog={handleToggleHabitLog}
                 />
               )}
@@ -761,6 +1168,8 @@ export function DashboardShell() {
                   onChangeCurrency={setDisplayCurrency}
                   onUpsertRow={handleUpsertRow}
                   onDeleteRow={handleDeleteRow}
+                  onBulkDeleteRows={handleBulkDeleteRows}
+                  onBulkUpdateRows={handleBulkUpdateRows}
                   onUpdateConfig={handleUpdateConfig}
                 />
               )}
@@ -771,7 +1180,9 @@ export function DashboardShell() {
                   bundle={bundle}
                   saving={saving}
                   onUploadMedia={handleUploadMedia}
+                  onUpdateMedia={handleUpdateMedia}
                   onDeleteMedia={handleDeleteMedia}
+                  onBulkDeleteMedia={handleBulkDeleteMedia}
                 />
               )}
 
@@ -783,7 +1194,26 @@ export function DashboardShell() {
                   onUpdatePublicProfile={handleUpdatePublicProfile}
                   onUpsertRow={handleUpsertRow}
                   onDeleteRow={handleDeleteRow}
+                  onBulkDeleteRows={handleBulkDeleteRows}
+                  onBulkUpdateRows={handleBulkUpdateRows}
                   onOpenPublicPreview={openPublicRoute}
+                />
+              )}
+
+              {activeNav === 'settings' && (
+                <SettingsView
+                  lang={lang}
+                  bundle={bundle}
+                  saving={saving}
+                  hasPin={hasPin}
+                  onRefresh={syncData}
+                  onUpdateConfig={handleUpdateConfig}
+                  onRestoreWorkspace={handleRestoreWorkspace}
+                  onPermanentDeleteWorkspace={handlePermanentDeleteWorkspace}
+                  onRequestStepUp={requestStepUp}
+                  onLockNow={handleLogout}
+                  onChangeLangDefault={applyDefaultLang}
+                  onToast={showToast}
                 />
               )}
 
@@ -797,10 +1227,13 @@ export function DashboardShell() {
                   saving={saving}
                   onUpsertRow={handleUpsertRow}
                   onDeleteRow={handleDeleteRow}
+                  onBulkDeleteRows={handleBulkDeleteRows}
+                  onBulkUpdateRows={handleBulkUpdateRows}
                   onSaveSchemaField={handleSaveSchemaField}
                   onDeleteSchemaField={handleDeleteSchemaField}
                   onUpdateWorkspace={handleUpdateWorkspace}
                   onArchiveWorkspace={handleArchiveWorkspace}
+                  onPermanentDeleteWorkspace={handlePermanentDeleteWorkspace}
                 />
               )}
             </>
@@ -830,6 +1263,40 @@ export function DashboardShell() {
           onDeleteGroup={(id) => handleDeleteRow('_Sidebar_Groups', id)}
         />
       )}
+
+      {bundle && (
+        <GlobalSearchModal
+          open={showGlobalSearch}
+          lang={lang}
+          bundle={bundle}
+          onClose={() => setShowGlobalSearch(false)}
+          onNavigate={setActiveNav}
+        />
+      )}
+
+      <StepUpModal
+        open={Boolean(pendingStepUp)}
+        lang={lang}
+        hasPin={hasPin}
+        requireAuth={!isStepUpActive()}
+        title={pendingStepUp?.title || ''}
+        description={pendingStepUp?.description || ''}
+        actionLabel={pendingStepUp?.actionLabel || ''}
+        confirmPhrase={pendingStepUp?.confirmPhrase}
+        dangerMode={pendingStepUp?.dangerMode}
+        onClose={() => {
+          const cancelCb = pendingStepUp?.onCancel;
+          setPendingStepUp(null);
+          if (cancelCb) cancelCb();
+        }}
+        onVerified={async () => {
+          const exec = pendingStepUp?.onExecute;
+          setPendingStepUp(null);
+          if (exec) {
+            await exec();
+          }
+        }}
+      />
     </div>
   );
 }

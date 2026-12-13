@@ -1,6 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { pickLabel } from '../i18n/translations';
+import {
+  convertCurrency,
+  DEFAULT_ACCOUNT_TYPES,
+  DEFAULT_FINANCE_CATEGORIES,
+  formatMoneyValue,
+  getCurrencies,
+  getStringListConfig,
+} from '../lib/systemConfig';
 import type {
   FinanceAccount,
   FinanceBudget,
@@ -13,11 +21,17 @@ import type {
 interface FinanceViewProps {
   lang: LangMode;
   bundle: LifeOSBundle;
-  displayCurrency: 'BDT' | 'USD';
+  displayCurrency: string;
   saving: boolean;
-  onChangeCurrency: (curr: 'BDT' | 'USD') => void;
+  onChangeCurrency: (curr: string) => void;
   onUpsertRow: (sheetName: string, row: Record<string, unknown>) => Promise<boolean>;
   onDeleteRow: (sheetName: string, id: string) => Promise<boolean>;
+  onBulkDeleteRows: (sheetName: string, ids: string[]) => void;
+  onBulkUpdateRows: (
+    sheetName: string,
+    ids: string[],
+    updates: Record<string, unknown>,
+  ) => Promise<boolean>;
   onUpdateConfig: (updates: Record<string, string>) => Promise<boolean>;
 }
 
@@ -31,26 +45,51 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   onChangeCurrency,
   onUpsertRow,
   onDeleteRow,
+  onBulkDeleteRows,
+  onBulkUpdateRows,
   onUpdateConfig,
 }) => {
   const [activeTab, setActiveTab] = useState<FinanceTab>('ledger');
   const [filterWorkspace, setFilterWorkspace] = useState<string>('all');
+  const [filterType, setFilterType] = useState<string>('all');
+  const [filterMonth, setFilterMonth] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  const usdRate = Number(bundle.config.usd_to_bdt_rate) || 120;
+  const currencies = useMemo(() => getCurrencies(bundle.config), [bundle.config]);
+  const categoryOptions = useMemo(
+    () =>
+      getStringListConfig(bundle.config, 'finance_categories_json', DEFAULT_FINANCE_CATEGORIES),
+    [bundle.config],
+  );
+  const accountTypeOptions = useMemo(
+    () => getStringListConfig(bundle.config, 'account_types_json', DEFAULT_ACCOUNT_TYPES),
+    [bundle.config],
+  );
+
+  const usdRate = useMemo(
+    () => currencies.find((c) => c.code === 'USD')?.rateToBdt || Number(bundle.config.usd_to_bdt_rate) || 120,
+    [currencies, bundle.config.usd_to_bdt_rate],
+  );
   const [rateInput, setRateInput] = useState(String(usdRate));
+
+  const defaultWs = bundle.workspaces[0]?.id || 'general';
+  const defaultCurr = currencies[0]?.code || 'BDT';
 
   // Account Form
   const [showAccForm, setShowAccForm] = useState(false);
+  const [editingAccId, setEditingAccId] = useState<string | null>(null);
   const [accName, setAccName] = useState('');
-  const [accType, setAccType] = useState('bank');
-  const defaultWs = bundle.workspaces[0]?.id || 'general';
+  const [accType, setAccType] = useState(accountTypeOptions[0] || 'bank');
   const [accWs, setAccWs] = useState(defaultWs);
-  const [accCurrency, setAccCurrency] = useState<'BDT' | 'USD'>('BDT');
+  const [accCurrency, setAccCurrency] = useState(defaultCurr);
   const [accOpening, setAccOpening] = useState('0');
+  const [accStatus, setAccStatus] = useState<'active' | 'archived'>('active');
+  const [accNotes, setAccNotes] = useState('');
 
   // Ledger Form
   const [showTxForm, setShowTxForm] = useState(false);
+  const [editingTxId, setEditingTxId] = useState<string | null>(null);
   const [txDate, setTxDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [txType, setTxType] = useState<'income' | 'expense' | 'transfer'>('expense');
   const [txAccount, setTxAccount] = useState('');
@@ -58,42 +97,49 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [txWs, setTxWs] = useState(defaultWs);
   const [txCategory, setTxCategory] = useState('');
   const [txAmount, setTxAmount] = useState('');
-  const [txCurrency, setTxCurrency] = useState<'BDT' | 'USD'>('BDT');
+  const [txCurrency, setTxCurrency] = useState(defaultCurr);
   const [txDesc, setTxDesc] = useState('');
+  const [txReceiptUrl, setTxReceiptUrl] = useState('');
 
   // Budget Form
   const [showBudgetForm, setShowBudgetForm] = useState(false);
+  const [editingBudgetId, setEditingBudgetId] = useState<string | null>(null);
   const [bdgMonth, setBdgMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [bdgWs, setBdgWs] = useState(defaultWs);
   const [bdgCategory, setBdgCategory] = useState('');
   const [bdgLimit, setBdgLimit] = useState('');
-  const [bdgCurrency, setBdgCurrency] = useState<'BDT' | 'USD'>('BDT');
+  const [bdgCurrency, setBdgCurrency] = useState(defaultCurr);
+  const [bdgNotes, setBdgNotes] = useState('');
 
   // Portfolio Form
   const [showPortForm, setShowPortForm] = useState(false);
+  const [editingPortId, setEditingPortId] = useState<string | null>(null);
   const [portClass, setPortClass] = useState<'asset' | 'liability' | 'loan' | 'investment'>('asset');
   const [portName, setPortName] = useState('');
   const [portWs, setPortWs] = useState(defaultWs);
-  const [portCurr, setPortCurr] = useState<'BDT' | 'USD'>('BDT');
+  const [portCurr, setPortCurr] = useState(defaultCurr);
   const [portPrincipal, setPortPrincipal] = useState('');
   const [portCurrent, setPortCurrent] = useState('');
   const [portRate, setPortRate] = useState('');
   const [portDue, setPortDue] = useState('');
+  const [portStatus, setPortStatus] = useState<'active' | 'settled'>('active');
+  const [portNotes, setPortNotes] = useState('');
 
-  const convert = (amount: number, fromCurr: string): number => {
-    if (fromCurr === displayCurrency) return amount;
-    if (fromCurr === 'USD' && displayCurrency === 'BDT') return amount * usdRate;
-    if (fromCurr === 'BDT' && displayCurrency === 'USD') return amount / usdRate;
-    return amount;
+  const switchTab = (tab: FinanceTab) => {
+    setActiveTab(tab);
+    setSelectedIds([]);
+    setFilterType('all');
   };
 
-  const fmt = (amount: number, curr = displayCurrency): string => {
-    const sym = curr === 'BDT' ? '৳' : '$';
-    return `${sym}${amount.toLocaleString(undefined, {
-      minimumFractionDigits: curr === 'USD' ? 2 : 0,
-      maximumFractionDigits: curr === 'USD' ? 2 : 0,
-    })}`;
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
+
+  const convert = (amount: number, fromCurr: string): number =>
+    convertCurrency(amount, fromCurr, displayCurrency, currencies);
+
+  const fmt = (amount: number, curr = displayCurrency): string =>
+    formatMoneyValue(amount, curr, currencies);
 
   // Compute live account balances
   const accountBalanceMap = useMemo(() => {
@@ -150,13 +196,23 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       totalExpense,
       netWorth: liquid + assets - liabilities,
     };
-  }, [bundle.accounts, bundle.ledger, bundle.portfolio, accountBalanceMap, filterWorkspace, displayCurrency, usdRate]);
+  }, [
+    bundle.accounts,
+    bundle.ledger,
+    bundle.portfolio,
+    accountBalanceMap,
+    filterWorkspace,
+    displayCurrency,
+    currencies,
+  ]);
 
   const filteredLedger = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return bundle.ledger
       .filter((tx) => {
         if (filterWorkspace !== 'all' && tx.workspace_id !== filterWorkspace) return false;
+        if (filterType !== 'all' && tx.tx_type !== filterType) return false;
+        if (filterMonth && !String(tx.tx_date).startsWith(filterMonth)) return false;
         if (!q) return true;
         return (
           String(tx.category).toLowerCase().includes(q) ||
@@ -164,31 +220,113 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         );
       })
       .sort((a, b) => String(b.tx_date).localeCompare(String(a.tx_date)));
-  }, [bundle.ledger, filterWorkspace, searchQuery]);
+  }, [bundle.ledger, filterWorkspace, filterType, filterMonth, searchQuery]);
 
-  const handleCreateAccount = async (e: React.FormEvent) => {
+  const filteredPortfolio = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bundle.portfolio.filter((item) => {
+      if (filterWorkspace !== 'all' && item.workspace_id !== filterWorkspace) return false;
+      if (filterType !== 'all' && item.asset_class !== filterType && item.status !== filterType)
+        return false;
+      if (!q) return true;
+      return (
+        String(item.name).toLowerCase().includes(q) ||
+        String(item.notes || '').toLowerCase().includes(q)
+      );
+    });
+  }, [bundle.portfolio, filterWorkspace, filterType, searchQuery]);
+
+  const filteredBudgets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bundle.budgets.filter((b) => {
+      if (filterWorkspace !== 'all' && b.workspace_id !== filterWorkspace) return false;
+      if (filterMonth && b.month_key !== filterMonth) return false;
+      if (!q) return true;
+      return String(b.category).toLowerCase().includes(q);
+    });
+  }, [bundle.budgets, filterWorkspace, filterMonth, searchQuery]);
+
+  // --- ACCOUNT CRUD ---
+  const resetAccForm = () => {
+    setEditingAccId(null);
+    setAccName('');
+    setAccType(accountTypeOptions[0] || 'bank');
+    setAccWs(defaultWs);
+    setAccCurrency(defaultCurr);
+    setAccOpening('0');
+    setAccStatus('active');
+    setAccNotes('');
+    setShowAccForm(false);
+  };
+
+  const startEditAccount = (acc: FinanceAccount) => {
+    setEditingAccId(acc.id);
+    setAccName(acc.name || '');
+    setAccType(acc.account_type || 'bank');
+    setAccWs(acc.workspace_id || defaultWs);
+    setAccCurrency(acc.currency || 'BDT');
+    setAccOpening(String(acc.opening_balance ?? 0));
+    setAccStatus(acc.status === 'archived' ? 'archived' : 'active');
+    setAccNotes(acc.notes || '');
+    setShowAccForm(true);
+  };
+
+  const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accName.trim()) return;
     const ok = await onUpsertRow('Finance_Accounts', {
+      ...(editingAccId ? { id: editingAccId } : {}),
       name: accName.trim(),
       account_type: accType,
       workspace_id: accWs,
       currency: accCurrency,
       opening_balance: Number(accOpening) || 0,
-      status: 'active',
+      notes: accNotes.trim(),
+      status: accStatus,
     } satisfies Partial<FinanceAccount>);
-    if (ok) {
-      setAccName('');
-      setAccOpening('0');
-      setShowAccForm(false);
-    }
+    if (ok) resetAccForm();
   };
 
-  const handleCreateTx = async (e: React.FormEvent) => {
+  // --- LEDGER CRUD ---
+  const resetTxForm = () => {
+    setEditingTxId(null);
+    setTxDate(new Date().toISOString().slice(0, 10));
+    setTxType('expense');
+    setTxAccount(bundle.accounts[0]?.id || '');
+    setTxToAccount('');
+    setTxWs(defaultWs);
+    setTxCategory('');
+    setTxAmount('');
+    setTxCurrency(defaultCurr);
+    setTxDesc('');
+    setTxReceiptUrl('');
+    setShowTxForm(false);
+  };
+
+  const startEditTx = (tx: FinanceLedgerEntry) => {
+    setEditingTxId(tx.id);
+    setTxDate(String(tx.tx_date).slice(0, 10));
+    setTxType(
+      tx.tx_type === 'income' ? 'income' : tx.tx_type === 'transfer' ? 'transfer' : 'expense',
+    );
+    setTxAccount(tx.account_id || '');
+    setTxToAccount(tx.to_account_id || '');
+    setTxWs(tx.workspace_id || defaultWs);
+    setTxCategory(tx.category || '');
+    setTxAmount(String(tx.amount ?? ''));
+    setTxCurrency(tx.currency || 'BDT');
+    setTxDesc(tx.description || '');
+    setTxReceiptUrl(tx.receipt_url || '');
+    setShowTxForm(true);
+  };
+
+  const handleSaveTx = async (e: React.FormEvent) => {
     e.preventDefault();
     const acctId = txAccount || bundle.accounts[0]?.id || '';
     if (!acctId || !txAmount) return;
+    const currRate = currencies.find((c) => c.code === txCurrency)?.rateToBdt || usdRate;
     const ok = await onUpsertRow('Finance_Ledger', {
+      ...(editingTxId ? { id: editingTxId } : {}),
       tx_date: txDate,
       tx_type: txType,
       account_id: acctId,
@@ -197,38 +335,93 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       category: txCategory.trim() || (txType === 'transfer' ? 'Transfer' : 'General'),
       amount: Number(txAmount) || 0,
       currency: txCurrency,
-      exchange_rate: usdRate,
+      exchange_rate: currRate,
       description: txDesc.trim(),
+      receipt_url: txReceiptUrl.trim(),
     } satisfies Partial<FinanceLedgerEntry>);
-    if (ok) {
-      setTxCategory('');
-      setTxAmount('');
-      setTxDesc('');
-      setShowTxForm(false);
-    }
+    if (ok) resetTxForm();
   };
 
-  const handleCreateBudget = async (e: React.FormEvent) => {
+  // --- BUDGET CRUD ---
+  const resetBudgetForm = () => {
+    setEditingBudgetId(null);
+    setBdgMonth(new Date().toISOString().slice(0, 7));
+    setBdgWs(defaultWs);
+    setBdgCategory('');
+    setBdgLimit('');
+    setBdgCurrency(defaultCurr);
+    setBdgNotes('');
+    setShowBudgetForm(false);
+  };
+
+  const startEditBudget = (bdg: FinanceBudget) => {
+    setEditingBudgetId(bdg.id);
+    setBdgMonth(bdg.month_key || new Date().toISOString().slice(0, 7));
+    setBdgWs(bdg.workspace_id || defaultWs);
+    setBdgCategory(bdg.category || '');
+    setBdgLimit(String(bdg.limit_amount ?? ''));
+    setBdgCurrency(bdg.currency || 'BDT');
+    setBdgNotes(bdg.notes || '');
+    setShowBudgetForm(true);
+  };
+
+  const handleSaveBudget = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bdgCategory.trim() || !bdgLimit) return;
     const ok = await onUpsertRow('Finance_Budgets', {
+      ...(editingBudgetId ? { id: editingBudgetId } : {}),
       month_key: bdgMonth,
       workspace_id: bdgWs,
       category: bdgCategory.trim(),
       limit_amount: Number(bdgLimit) || 0,
       currency: bdgCurrency,
+      notes: bdgNotes.trim(),
     } satisfies Partial<FinanceBudget>);
-    if (ok) {
-      setBdgCategory('');
-      setBdgLimit('');
-      setShowBudgetForm(false);
-    }
+    if (ok) resetBudgetForm();
   };
 
-  const handleCreatePortfolio = async (e: React.FormEvent) => {
+  // --- PORTFOLIO CRUD ---
+  const resetPortForm = () => {
+    setEditingPortId(null);
+    setPortClass('asset');
+    setPortName('');
+    setPortWs(defaultWs);
+    setPortCurr(defaultCurr);
+    setPortPrincipal('');
+    setPortCurrent('');
+    setPortRate('');
+    setPortDue('');
+    setPortStatus('active');
+    setPortNotes('');
+    setShowPortForm(false);
+  };
+
+  const startEditPortfolio = (item: FinancePortfolioItem) => {
+    setEditingPortId(item.id);
+    setPortClass(
+      item.asset_class === 'liability' ||
+        item.asset_class === 'loan' ||
+        item.asset_class === 'investment'
+        ? item.asset_class
+        : 'asset',
+    );
+    setPortName(item.name || '');
+    setPortWs(item.workspace_id || defaultWs);
+    setPortCurr(item.currency || 'BDT');
+    setPortPrincipal(String(item.principal_amount ?? ''));
+    setPortCurrent(String(item.current_value ?? ''));
+    setPortRate(String(item.interest_or_return_pct ?? ''));
+    setPortDue(item.due_date ? String(item.due_date).slice(0, 10) : '');
+    setPortStatus(item.status === 'settled' ? 'settled' : 'active');
+    setPortNotes(item.notes || '');
+    setShowPortForm(true);
+  };
+
+  const handleSavePortfolio = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!portName.trim()) return;
     const ok = await onUpsertRow('Finance_Portfolio', {
+      ...(editingPortId ? { id: editingPortId } : {}),
       asset_class: portClass,
       name: portName.trim(),
       workspace_id: portWs,
@@ -237,29 +430,43 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       current_value: Number(portCurrent || portPrincipal) || 0,
       interest_or_return_pct: Number(portRate) || 0,
       due_date: portDue,
-      status: 'active',
+      status: portStatus,
+      notes: portNotes.trim(),
     } satisfies Partial<FinancePortfolioItem>);
-    if (ok) {
-      setPortName('');
-      setPortPrincipal('');
-      setPortCurrent('');
-      setPortRate('');
-      setPortDue('');
-      setShowPortForm(false);
-    }
+    if (ok) resetPortForm();
+  };
+
+  const handleUpdateUsdRate = () => {
+    const numRate = Number(rateInput);
+    if (!Number.isFinite(numRate) || numRate <= 0) return;
+    const updatedCurrencies = currencies.map((c) =>
+      c.code === 'USD' ? { ...c, rateToBdt: numRate } : c,
+    );
+    void onUpdateConfig({
+      usd_to_bdt_rate: String(numRate),
+      currencies_json: JSON.stringify(updatedCurrencies),
+    });
   };
 
   const getAccountName = (id: string) =>
     bundle.accounts.find((a) => a.id === id)?.name || id;
 
   const getWorkspaceName = (id: string) => {
+    if (!id || id === 'general') return lang === 'bn' ? 'সাধারণ' : 'General';
     const ws = bundle.workspaces.find((w) => w.id === id);
     return ws ? pickLabel(lang, ws.name_bn, ws.name_en) : id;
   };
 
   return (
     <div className="space-y-6">
-      {/* Top Toolbar: Workspace Filter + Currency Switch + Exchange Rate */}
+      {/* Shared category datalist */}
+      <datalist id="finance-categories-list">
+        {categoryOptions.map((cat) => (
+          <option key={cat} value={cat} />
+        ))}
+      </datalist>
+
+      {/* Top Toolbar: Workspace Filter + Multi-Currency Switch + Exchange Rate */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
         <div className="flex flex-wrap items-center gap-3">
           <select
@@ -277,19 +484,19 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             ))}
           </select>
 
-          <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-900">
-            {(['BDT', 'USD'] as const).map((curr) => (
+          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-900">
+            {currencies.map((curr) => (
               <button
-                key={curr}
+                key={curr.code}
                 type="button"
-                onClick={() => onChangeCurrency(curr)}
+                onClick={() => onChangeCurrency(curr.code)}
                 className={`rounded-md px-2.5 py-1 font-mono text-xs font-semibold cursor-pointer ${
-                  displayCurrency === curr
+                  displayCurrency === curr.code
                     ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                {curr}
+                {curr.code}
               </button>
             ))}
           </div>
@@ -299,6 +506,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           <span className="text-slate-500 dark:text-slate-400">1 USD =</span>
           <input
             type="number"
+            step="0.01"
             value={rateInput}
             onChange={(e) => setRateInput(e.target.value)}
             className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
@@ -306,7 +514,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           <span className="text-slate-500 dark:text-slate-400">BDT</span>
           <button
             type="button"
-            onClick={() => onUpdateConfig({ usd_to_bdt_rate: rateInput })}
+            onClick={handleUpdateUsdRate}
             className="rounded-lg border border-slate-300 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
           >
             {lang === 'bn' ? 'আপডেট' : 'Set'}
@@ -363,7 +571,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           <button
             key={tab.id}
             type="button"
-            onClick={() => setActiveTab(tab.id)}
+            onClick={() => switchTab(tab.id)}
             className={`rounded-md px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === tab.id
                 ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
@@ -379,26 +587,74 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {activeTab === 'ledger' && (
         <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={lang === 'bn' ? 'ক্যাটাগরি বা বিবরণ খুঁজুন...' : 'Search category or notes...'}
-              className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
-            />
-            <button
-              type="button"
-              onClick={() => setShowTxForm(!showTxForm)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{lang === 'bn' ? 'নতুন লেনদেন' : 'Record Transaction'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={lang === 'bn' ? 'ক্যাটাগরি বা বিবরণ খুঁজুন...' : 'Search category or notes...'}
+                className="w-52 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+              />
+              <select
+                value={filterType}
+                onChange={(e) => setFilterType(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value="all">{lang === 'bn' ? 'সকল ধরন' : 'All Types'}</option>
+                <option value="income">Income</option>
+                <option value="expense">Expense</option>
+                <option value="transfer">Transfer</option>
+              </select>
+              <input
+                type="month"
+                value={filterMonth}
+                onChange={(e) => setFilterMonth(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+              />
+              {filterMonth && (
+                <button
+                  type="button"
+                  onClick={() => setFilterMonth('')}
+                  className="text-xs text-slate-500 underline cursor-pointer"
+                >
+                  {lang === 'bn' ? 'রিসেট' : 'Clear'}
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onBulkDeleteRows('Finance_Ledger', selectedIds);
+                    setSelectedIds([]);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>
+                    {lang === 'bn' ? `মুছুন (${selectedIds.length})` : `Delete (${selectedIds.length})`}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  resetTxForm();
+                  setShowTxForm(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{lang === 'bn' ? 'নতুন লেনদেন' : 'Record Transaction'}</span>
+              </button>
+            </div>
           </div>
 
           {showTxForm && (
             <form
-              onSubmit={handleCreateTx}
+              onSubmit={handleSaveTx}
               className="mb-6 grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-900"
             >
               <div>
@@ -431,9 +687,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   onChange={(e) => setTxWs(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
-                  {bundle.workspaces.length === 0 && (
-                    <option value="general">{lang === 'bn' ? 'সাধারণ (General)' : 'General'}</option>
-                  )}
+                  <option value="general">{lang === 'bn' ? 'সাধারণ (General)' : 'General'}</option>
                   {bundle.workspaces.map((w) => (
                     <option key={w.id} value={w.id}>
                       {pickLabel(lang, w.name_bn, w.name_en)}
@@ -492,6 +746,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 </label>
                 <input
                   type="text"
+                  list="finance-categories-list"
                   value={txCategory}
                   onChange={(e) => setTxCategory(e.target.value)}
                   placeholder="e.g., Salary, Rent, Ads"
@@ -519,16 +774,22 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   </label>
                   <select
                     value={txCurrency}
-                    onChange={(e) => setTxCurrency(e.target.value as 'BDT' | 'USD')}
+                    onChange={(e) => setTxCurrency(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                   >
-                    <option value="BDT">BDT</option>
-                    <option value="USD">USD</option>
+                    {!currencies.some((c) => c.code === txCurrency) && (
+                      <option value={txCurrency}>{txCurrency}</option>
+                    )}
+                    {currencies.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
 
-              <div className="sm:col-span-3">
+              <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs font-medium">
                   {lang === 'bn' ? 'বিবরণ' : 'Description'}
                 </label>
@@ -540,10 +801,22 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="mb-1 block text-xs font-medium">
+                  {lang === 'bn' ? 'রসিদ / ড্রাইভ লিংক' : 'Receipt URL (optional)'}
+                </label>
+                <input
+                  type="url"
+                  value={txReceiptUrl}
+                  onChange={(e) => setTxReceiptUrl(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+
               <div className="flex justify-end gap-2 sm:col-span-3">
                 <button
                   type="button"
-                  onClick={() => setShowTxForm(false)}
+                  onClick={resetTxForm}
                   className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium dark:border-slate-700 cursor-pointer"
                 >
                   {lang === 'bn' ? 'বাতিল' : 'Cancel'}
@@ -553,7 +826,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   disabled={saving || bundle.accounts.length === 0}
                   className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
                 >
-                  {lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Entry'}
+                  {editingTxId
+                    ? lang === 'bn'
+                      ? 'আপডেট সেভ করুন'
+                      : 'Update Entry'
+                    : lang === 'bn'
+                      ? 'সংরক্ষণ করুন'
+                      : 'Save Entry'}
                 </button>
               </div>
             </form>
@@ -567,8 +846,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     ? 'প্রথমে "পার্সোনাল ও বিজনেস অ্যাকাউন্ট" ট্যাব থেকে একটি অ্যাকাউন্ট তৈরি করুন।'
                     : 'Create an account in the Accounts tab before recording transactions.'
                   : lang === 'bn'
-                    ? 'কোনো লেনদেন এখনো যুক্ত করা হয়নি।'
-                    : 'No transactions logged yet.'}
+                    ? 'কোনো লেনদেন পাওয়া যায়নি।'
+                    : 'No matching transactions found.'}
               </p>
             </div>
           ) : (
@@ -576,16 +855,37 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <th className="py-2.5 pr-2">
+                      <input
+                        type="checkbox"
+                        checked={
+                          filteredLedger.length > 0 &&
+                          filteredLedger.every((t) => selectedIds.includes(t.id))
+                        }
+                        onChange={(e) =>
+                          setSelectedIds(
+                            e.target.checked ? filteredLedger.map((t) => t.id) : [],
+                          )
+                        }
+                      />
+                    </th>
                     <th className="py-2.5 pr-4">{lang === 'bn' ? 'তারিখ' : 'Date'}</th>
                     <th className="py-2.5 pr-4">{lang === 'bn' ? 'ক্যাটাগরি ও বিবরণ' : 'Category & Notes'}</th>
                     <th className="py-2.5 pr-4">{lang === 'bn' ? 'অ্যাকাউন্ট / ওয়ার্কস্পেস' : 'Account / Workspace'}</th>
                     <th className="py-2.5 pr-4 text-right">{lang === 'bn' ? 'পরিমাণ' : 'Amount'}</th>
-                    <th className="py-2.5 text-right">{lang === 'bn' ? 'মুছুন' : 'Del'}</th>
+                    <th className="py-2.5 text-right">{lang === 'bn' ? 'অ্যাকশন' : 'Actions'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {filteredLedger.map((tx) => (
                     <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/50">
+                      <td className="py-3 pr-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(tx.id)}
+                          onChange={() => toggleSelect(tx.id)}
+                        />
+                      </td>
                       <td className="py-3 pr-4 font-mono text-xs text-slate-500 dark:text-slate-400">
                         {String(tx.tx_date).slice(0, 10)}
                       </td>
@@ -600,7 +900,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                         )}
                       </td>
                       <td className="py-3 pr-4 text-xs text-slate-600 dark:text-slate-300">
-                        {getAccountName(tx.account_id)} · {getWorkspaceName(tx.workspace_id)}
+                        {getAccountName(tx.account_id)}
+                        {tx.tx_type === 'transfer' && tx.to_account_id
+                          ? ` → ${getAccountName(tx.to_account_id)}`
+                          : ''}{' '}
+                        · {getWorkspaceName(tx.workspace_id)}
                       </td>
                       <td
                         className={`py-3 pr-4 text-right font-mono text-sm font-semibold tabular-nums ${
@@ -612,12 +916,21 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                         }`}
                       >
                         {tx.tx_type === 'income' ? '+' : tx.tx_type === 'expense' ? '-' : ''}
-                        {fmt(Number(tx.amount) || 0, (tx.currency as 'BDT' | 'USD') || 'BDT')}
+                        {fmt(Number(tx.amount) || 0, tx.currency || 'BDT')}
                       </td>
-                      <td className="py-3 text-right">
+                      <td className="py-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => startEditTx(tx)}
+                          aria-label="Edit transaction"
+                          className="mr-1 rounded p-1.5 text-slate-400 hover:text-teal-700 cursor-pointer"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => onDeleteRow('Finance_Ledger', tx.id)}
+                          aria-label="Delete transaction"
                           className="rounded p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -632,16 +945,26 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: ACCOUNTS */}
+      {/* TAB 2: ACCOUNTS (Step-up gated on server!) */}
       {activeTab === 'accounts' && (
         <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
-          <div className="mb-5 flex items-center justify-between gap-3">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              {lang === 'bn' ? 'পার্সোনাল ও বিজনেস অ্যাকাউন্টসমূহ' : 'Personal & Business Accounts'}
-            </h2>
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                {lang === 'bn' ? 'পার্সোনাল ও বিজনেস অ্যাকাউন্টসমূহ' : 'Personal & Business Accounts'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {lang === 'bn'
+                  ? 'অ্যাকাউন্ট যোগ, এডিট বা ডিলিট করার ক্ষেত্রে স্টেপ-আপ নিরাপত্তা যাচাই প্রযোজ্য।'
+                  : 'Creating, editing, or deleting accounts requires Step-Up security verification.'}
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => setShowAccForm(!showAccForm)}
+              onClick={() => {
+                resetAccForm();
+                setShowAccForm(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -651,7 +974,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
           {showAccForm && (
             <form
-              onSubmit={handleCreateAccount}
+              onSubmit={handleSaveAccount}
               className="mb-6 grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-900"
             >
               <div>
@@ -672,11 +995,14 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   onChange={(e) => setAccType(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
-                  <option value="bank">Bank</option>
-                  <option value="mobile_banking">Mobile Banking</option>
-                  <option value="cash">Cash</option>
-                  <option value="business_wallet">Business Wallet</option>
-                  <option value="investment">Investment</option>
+                  {!accountTypeOptions.includes(accType) && (
+                    <option value={accType}>{accType}</option>
+                  )}
+                  {accountTypeOptions.map((tp) => (
+                    <option key={tp} value={tp}>
+                      {tp}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -686,9 +1012,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   onChange={(e) => setAccWs(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
-                  {bundle.workspaces.length === 0 && (
-                    <option value="general">{lang === 'bn' ? 'সাধারণ (General)' : 'General'}</option>
-                  )}
+                  <option value="general">{lang === 'bn' ? 'সাধারণ (General)' : 'General'}</option>
                   {bundle.workspaces.map((w) => (
                     <option key={w.id} value={w.id}>
                       {pickLabel(lang, w.name_bn, w.name_en)}
@@ -700,11 +1024,17 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 <label className="mb-1 block text-xs font-medium">{lang === 'bn' ? 'মুদ্রা' : 'Currency'}</label>
                 <select
                   value={accCurrency}
-                  onChange={(e) => setAccCurrency(e.target.value as 'BDT' | 'USD')}
+                  onChange={(e) => setAccCurrency(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
-                  <option value="BDT">BDT</option>
-                  <option value="USD">USD</option>
+                  {!currencies.some((c) => c.code === accCurrency) && (
+                    <option value={accCurrency}>{accCurrency}</option>
+                  )}
+                  {currencies.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -717,10 +1047,30 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">{lang === 'bn' ? 'অবস্থা' : 'Status'}</label>
+                <select
+                  value={accStatus}
+                  onChange={(e) => setAccStatus(e.target.value as 'active' | 'archived')}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="active">Active</option>
+                  <option value="archived">Archived</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium">{lang === 'bn' ? 'নোট' : 'Notes'}</label>
+                <input
+                  type="text"
+                  value={accNotes}
+                  onChange={(e) => setAccNotes(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
               <div className="flex items-end justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowAccForm(false)}
+                  onClick={resetAccForm}
                   className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium dark:border-slate-700 cursor-pointer"
                 >
                   {lang === 'bn' ? 'বাতিল' : 'Cancel'}
@@ -730,7 +1080,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   disabled={saving}
                   className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer"
                 >
-                  {lang === 'bn' ? 'অ্যাকাউন্ট যোগ করুন' : 'Create Account'}
+                  {editingAccId
+                    ? lang === 'bn'
+                      ? 'আপডেট সেভ'
+                      : 'Update Account'
+                    : lang === 'bn'
+                      ? 'অ্যাকাউন্ট যোগ করুন'
+                      : 'Create Account'}
                 </button>
               </div>
             </form>
@@ -751,7 +1107,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 return (
                   <div
                     key={acc.id}
-                    className="rounded-lg border border-slate-200 p-4 dark:border-slate-800"
+                    className={`rounded-lg border p-4 ${
+                      acc.status === 'archived'
+                        ? 'border-slate-200 bg-slate-50/70 opacity-75 dark:border-slate-800 dark:bg-slate-900/50'
+                        : 'border-slate-200 dark:border-slate-800'
+                    }`}
                   >
                     <div className="flex items-start justify-between">
                       <div>
@@ -760,19 +1120,34 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                           {acc.account_type} · {getWorkspaceName(acc.workspace_id)}
+                          {acc.status === 'archived' ? ' · Archived' : ''}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteRow('Finance_Accounts', acc.id)}
-                        className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => startEditAccount(acc)}
+                          aria-label="Edit account"
+                          className="rounded p-1 text-slate-400 hover:text-teal-700 cursor-pointer"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteRow('Finance_Accounts', acc.id)}
+                          aria-label="Delete account"
+                          className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                     <p className="mt-4 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-                      {fmt(bal, (acc.currency as 'BDT' | 'USD') || 'BDT')}
+                      {fmt(bal, acc.currency || 'BDT')}
                     </p>
+                    {acc.notes && (
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{acc.notes}</p>
+                    )}
                   </div>
                 );
               })}
@@ -784,24 +1159,44 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {/* TAB 3: BUDGETS */}
       {activeTab === 'budgets' && (
         <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
-          <div className="mb-5 flex items-center justify-between gap-3">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              {lang === 'bn' ? 'মাসিক বাজেট ও ক্যাটাগরি লিমিট' : 'Monthly Category Budgets'}
-            </h2>
-            <button
-              type="button"
-              onClick={() => setShowBudgetForm(!showBudgetForm)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{lang === 'bn' ? 'নতুন বাজেট' : 'Add Budget'}</span>
-            </button>
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                {lang === 'bn' ? 'মাসিক বাজেট ও ক্যাটাগরি লিমিট' : 'Monthly Category Budgets'}
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onBulkDeleteRows('Finance_Budgets', selectedIds);
+                    setSelectedIds([]);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{lang === 'bn' ? 'বাল্ক ডিলিট' : 'Bulk Delete'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  resetBudgetForm();
+                  setShowBudgetForm(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{lang === 'bn' ? 'নতুন বাজেট' : 'Add Budget'}</span>
+              </button>
+            </div>
           </div>
 
           {showBudgetForm && (
             <form
-              onSubmit={handleCreateBudget}
-              className="mb-6 grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:grid-cols-5 dark:border-slate-800 dark:bg-slate-900"
+              onSubmit={handleSaveBudget}
+              className="mb-6 grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-900"
             >
               <input
                 type="month"
@@ -814,9 +1209,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 onChange={(e) => setBdgWs(e.target.value)}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
               >
-                {bundle.workspaces.length === 0 && (
-                  <option value="general">{lang === 'bn' ? 'সাধারণ (General)' : 'General'}</option>
-                )}
+                <option value="general">{lang === 'bn' ? 'সাধারণ (General)' : 'General'}</option>
                 {bundle.workspaces.map((w) => (
                   <option key={w.id} value={w.id}>
                     {pickLabel(lang, w.name_bn, w.name_en)}
@@ -825,49 +1218,69 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               </select>
               <input
                 type="text"
+                list="finance-categories-list"
                 required
                 value={bdgCategory}
                 onChange={(e) => setBdgCategory(e.target.value)}
                 placeholder="Category"
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
               />
-              <input
-                type="number"
-                required
-                value={bdgLimit}
-                onChange={(e) => setBdgLimit(e.target.value)}
-                placeholder="Limit"
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
-              />
               <div className="flex gap-2">
+                <input
+                  type="number"
+                  required
+                  value={bdgLimit}
+                  onChange={(e) => setBdgLimit(e.target.value)}
+                  placeholder="Limit"
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
                 <select
                   value={bdgCurrency}
-                  onChange={(e) => setBdgCurrency(e.target.value as 'BDT' | 'USD')}
+                  onChange={(e) => setBdgCurrency(e.target.value)}
                   className="rounded-lg border border-slate-300 bg-white px-2 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
-                  <option value="BDT">BDT</option>
-                  <option value="USD">USD</option>
+                  {currencies.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code}
+                    </option>
+                  ))}
                 </select>
+              </div>
+              <input
+                type="text"
+                value={bdgNotes}
+                onChange={(e) => setBdgNotes(e.target.value)}
+                placeholder={lang === 'bn' ? 'নোট' : 'Notes (optional)'}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={resetBudgetForm}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 cursor-pointer"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="flex-1 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white cursor-pointer"
+                  className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                 >
-                  {lang === 'bn' ? 'সেভ' : 'Save'}
+                  {editingBudgetId ? (lang === 'bn' ? 'আপডেট' : 'Update') : lang === 'bn' ? 'সেভ' : 'Save'}
                 </button>
               </div>
             </form>
           )}
 
-          {bundle.budgets.length === 0 ? (
+          {filteredBudgets.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-200 p-10 text-center dark:border-slate-800">
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                {lang === 'bn' ? 'কোনো মাসিক বাজেট সেট করা হয়নি।' : 'No monthly budgets set yet.'}
+                {lang === 'bn' ? 'কোনো মাসিক বাজেট পাওয়া যায়নি।' : 'No monthly budgets found.'}
               </p>
             </div>
           ) : (
             <div className="space-y-4">
-              {bundle.budgets.map((bdg) => {
+              {filteredBudgets.map((bdg) => {
                 const spent = bundle.ledger
                   .filter(
                     (tx) =>
@@ -876,7 +1289,17 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                       tx.workspace_id === bdg.workspace_id &&
                       String(tx.category).toLowerCase() === String(bdg.category).toLowerCase(),
                   )
-                  .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+                  .reduce(
+                    (sum, tx) =>
+                      sum +
+                      convertCurrency(
+                        Number(tx.amount) || 0,
+                        tx.currency || 'BDT',
+                        bdg.currency || 'BDT',
+                        currencies,
+                      ),
+                    0,
+                  );
                 const limit = Number(bdg.limit_amount) || 1;
                 const pct = Math.min(100, Math.round((spent / limit) * 100));
                 const over = spent > limit;
@@ -887,22 +1310,35 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     className="rounded-lg border border-slate-200 p-4 dark:border-slate-800"
                   >
                     <div className="flex items-center justify-between text-sm">
-                      <div>
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {bdg.category}
-                        </span>{' '}
-                        <span className="text-xs text-slate-500">
-                          · {bdg.month_key} · {getWorkspaceName(bdg.workspace_id)}
-                        </span>
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(bdg.id)}
+                          onChange={() => toggleSelect(bdg.id)}
+                        />
+                        <div>
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {bdg.category}
+                          </span>{' '}
+                          <span className="text-xs text-slate-500">
+                            · {bdg.month_key} · {getWorkspaceName(bdg.workspace_id)}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
                         <span className="font-mono text-xs tabular-nums">
-                          {fmt(spent, bdg.currency as 'BDT' | 'USD')} /{' '}
-                          {fmt(limit, bdg.currency as 'BDT' | 'USD')}{' '}
+                          {fmt(spent, bdg.currency || 'BDT')} / {fmt(limit, bdg.currency || 'BDT')}{' '}
                           <span className={over ? 'text-red-600' : 'text-emerald-600'}>
                             ({over ? 'Over' : `${pct}%`})
                           </span>
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => startEditBudget(bdg)}
+                          className="text-slate-400 hover:text-teal-700 cursor-pointer"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => onDeleteRow('Finance_Budgets', bdg.id)}
@@ -934,25 +1370,73 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {/* TAB 4: PORTFOLIO (ASSETS / LIABILITIES / LOANS / INVESTMENTS) */}
       {activeTab === 'portfolio' && (
         <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
-          <div className="mb-5 flex items-center justify-between gap-3">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              {lang === 'bn'
-                ? 'সম্পদ, দায়, ঋণ ও বিনিয়োগ পোর্টফোলিও'
-                : 'Assets, Liabilities, Loans & Investments'}
-            </h2>
-            <button
-              type="button"
-              onClick={() => setShowPortForm(!showPortForm)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{lang === 'bn' ? 'নতুন আইটেম' : 'Add Portfolio Item'}</span>
-            </button>
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={lang === 'bn' ? 'পোর্টফোলিও খুঁজুন...' : 'Search portfolio...'}
+                className="w-48 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+              />
+              <select
+                value={filterType}
+                onChange={(e) => setFilterType(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value="all">{lang === 'bn' ? 'সব শ্রেণি' : 'All Classes'}</option>
+                <option value="asset">Asset</option>
+                <option value="investment">Investment</option>
+                <option value="loan">Loan</option>
+                <option value="liability">Liability</option>
+                <option value="active">Active Only</option>
+                <option value="settled">Settled Only</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedIds.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onBulkUpdateRows('Finance_Portfolio', selectedIds, { status: 'settled' });
+                      setSelectedIds([]);
+                    }}
+                    className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'Settled করুন' : 'Mark Settled'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onBulkDeleteRows('Finance_Portfolio', selectedIds);
+                      setSelectedIds([]);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{lang === 'bn' ? 'বাল্ক ডিলিট' : 'Bulk Delete'}</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  resetPortForm();
+                  setShowPortForm(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{lang === 'bn' ? 'নতুন আইটেম' : 'Add Portfolio Item'}</span>
+              </button>
+            </div>
           </div>
 
           {showPortForm && (
             <form
-              onSubmit={handleCreatePortfolio}
+              onSubmit={handleSavePortfolio}
               className="mb-6 grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-900"
             >
               <select
@@ -980,9 +1464,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 onChange={(e) => setPortWs(e.target.value)}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
               >
-                {bundle.workspaces.length === 0 && (
-                  <option value="general">{lang === 'bn' ? 'সাধারণ (General)' : 'General'}</option>
-                )}
+                <option value="general">{lang === 'bn' ? 'সাধারণ (General)' : 'General'}</option>
                 {bundle.workspaces.map((w) => (
                   <option key={w.id} value={w.id}>
                     {pickLabel(lang, w.name_bn, w.name_en)}
@@ -1006,11 +1488,14 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               <div className="flex gap-2">
                 <select
                   value={portCurr}
-                  onChange={(e) => setPortCurr(e.target.value as 'BDT' | 'USD')}
+                  onChange={(e) => setPortCurr(e.target.value)}
                   className="rounded-lg border border-slate-300 bg-white px-2 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
-                  <option value="BDT">BDT</option>
-                  <option value="USD">USD</option>
+                  {currencies.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code}
+                    </option>
+                  ))}
                 </select>
                 <input
                   type="number"
@@ -1027,10 +1512,25 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 onChange={(e) => setPortDue(e.target.value)}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
               />
-              <div className="flex justify-end gap-2 sm:col-span-2">
+              <select
+                value={portStatus}
+                onChange={(e) => setPortStatus(e.target.value as 'active' | 'settled')}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="active">Active</option>
+                <option value="settled">Settled</option>
+              </select>
+              <input
+                type="text"
+                value={portNotes}
+                onChange={(e) => setPortNotes(e.target.value)}
+                placeholder={lang === 'bn' ? 'নোট' : 'Notes (optional)'}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <div className="flex justify-end gap-2 sm:col-span-3">
                 <button
                   type="button"
-                  onClick={() => setShowPortForm(false)}
+                  onClick={resetPortForm}
                   className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium dark:border-slate-700 cursor-pointer"
                 >
                   {lang === 'bn' ? 'বাতিল' : 'Cancel'}
@@ -1040,18 +1540,24 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   disabled={saving}
                   className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                 >
-                  {lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Item'}
+                  {editingPortId
+                    ? lang === 'bn'
+                      ? 'আপডেট সেভ করুন'
+                      : 'Update Item'
+                    : lang === 'bn'
+                      ? 'সংরক্ষণ করুন'
+                      : 'Save Item'}
                 </button>
               </div>
             </form>
           )}
 
-          {bundle.portfolio.length === 0 ? (
+          {filteredPortfolio.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-200 p-10 text-center dark:border-slate-800">
               <p className="text-sm text-slate-500 dark:text-slate-400">
                 {lang === 'bn'
-                  ? 'এখনো কোনো সম্পদ, ঋণ বা বিনিয়োগ যোগ করা হয়নি।'
-                  : 'No assets, loans, or investments logged yet.'}
+                  ? 'কোনো সম্পদ, ঋণ বা বিনিয়োগ পাওয়া যায়নি।'
+                  : 'No matching assets, loans, or investments found.'}
               </p>
             </div>
           ) : (
@@ -1059,36 +1565,69 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <th className="py-2.5 pr-2">
+                      <input
+                        type="checkbox"
+                        checked={
+                          filteredPortfolio.length > 0 &&
+                          filteredPortfolio.every((p) => selectedIds.includes(p.id))
+                        }
+                        onChange={(e) =>
+                          setSelectedIds(
+                            e.target.checked ? filteredPortfolio.map((p) => p.id) : [],
+                          )
+                        }
+                      />
+                    </th>
                     <th className="py-2.5 pr-4">{lang === 'bn' ? 'শ্রেণি' : 'Class'}</th>
-                    <th className="py-2.5 pr-4">{lang === 'bn' ? 'নাম' : 'Name'}</th>
+                    <th className="py-2.5 pr-4">{lang === 'bn' ? 'নাম ও অবস্থা' : 'Name & Status'}</th>
                     <th className="py-2.5 pr-4 text-right">{lang === 'bn' ? 'মূল' : 'Principal'}</th>
                     <th className="py-2.5 pr-4 text-right">{lang === 'bn' ? 'বর্তমান মূল্য' : 'Current Value'}</th>
                     <th className="py-2.5 pr-4 text-right">%</th>
-                    <th className="py-2.5 text-right">{lang === 'bn' ? 'মুছুন' : 'Del'}</th>
+                    <th className="py-2.5 text-right">{lang === 'bn' ? 'অ্যাকশন' : 'Actions'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {bundle.portfolio.map((item) => (
+                  {filteredPortfolio.map((item) => (
                     <tr key={item.id}>
+                      <td className="py-3 pr-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(item.id)}
+                          onChange={() => toggleSelect(item.id)}
+                        />
+                      </td>
                       <td className="py-3 pr-4 text-xs font-medium uppercase text-slate-500">
                         {item.asset_class}
                       </td>
-                      <td className="py-3 pr-4 font-semibold text-slate-900 dark:text-white">
-                        {item.name}
+                      <td className="py-3 pr-4">
+                        <p className="font-semibold text-slate-900 dark:text-white">{item.name}</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {getWorkspaceName(item.workspace_id)} · {item.status}
+                        </p>
                       </td>
                       <td className="py-3 pr-4 text-right font-mono tabular-nums">
-                        {fmt(Number(item.principal_amount) || 0, item.currency as 'BDT' | 'USD')}
+                        {fmt(Number(item.principal_amount) || 0, item.currency || 'BDT')}
                       </td>
                       <td className="py-3 pr-4 text-right font-mono font-semibold tabular-nums">
-                        {fmt(Number(item.current_value) || 0, item.currency as 'BDT' | 'USD')}
+                        {fmt(Number(item.current_value) || 0, item.currency || 'BDT')}
                       </td>
                       <td className="py-3 pr-4 text-right font-mono text-xs tabular-nums">
                         {item.interest_or_return_pct || 0}%
                       </td>
-                      <td className="py-3 text-right">
+                      <td className="py-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => startEditPortfolio(item)}
+                          aria-label="Edit portfolio item"
+                          className="mr-1 rounded p-1.5 text-slate-400 hover:text-teal-700 cursor-pointer"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => onDeleteRow('Finance_Portfolio', item.id)}
+                          aria-label="Delete portfolio item"
                           className="rounded p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />

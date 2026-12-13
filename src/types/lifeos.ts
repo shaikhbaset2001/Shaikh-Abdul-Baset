@@ -1,14 +1,15 @@
 export type LangMode = 'bn' | 'en';
 export type ThemeMode = 'light' | 'dark';
 
-export type ActiveNavId =
+export type CoreNavId =
   | 'overview'
   | 'discipline'
   | 'finance'
   | 'media'
   | 'public_hub'
-  | 'settings'
-  | `ws:${string}`;
+  | 'settings';
+
+export type ActiveNavId = CoreNavId | `ws:${string}`;
 
 export interface SidebarGroup {
   id: string;
@@ -83,7 +84,7 @@ export interface RoutineBlock {
   end_time: string;
   title: string;
   domain_id: string;
-  priority: 'high' | 'medium' | 'low' | string;
+  priority: string;
   status: 'planned' | 'in_progress' | 'done' | string;
   notes?: string;
   created_at?: string;
@@ -117,9 +118,9 @@ export interface GoalMilestone {
 export interface FinanceAccount {
   id: string;
   name: string;
-  account_type: 'bank' | 'mobile_banking' | 'cash' | 'investment' | 'business_wallet' | string;
+  account_type: string;
   workspace_id: string;
-  currency: 'BDT' | 'USD' | string;
+  currency: string;
   opening_balance: number | string;
   notes?: string;
   status: 'active' | 'archived' | string;
@@ -135,7 +136,7 @@ export interface FinanceLedgerEntry {
   workspace_id: string;
   category: string;
   amount: number | string;
-  currency: 'BDT' | 'USD' | string;
+  currency: string;
   exchange_rate: number | string;
   description: string;
   receipt_url?: string;
@@ -148,7 +149,7 @@ export interface FinanceBudget {
   workspace_id: string;
   category: string;
   limit_amount: number | string;
-  currency: 'BDT' | 'USD' | string;
+  currency: string;
   notes?: string;
   created_at?: string;
 }
@@ -158,7 +159,7 @@ export interface FinancePortfolioItem {
   asset_class: 'asset' | 'liability' | 'loan' | 'investment' | string;
   name: string;
   workspace_id: string;
-  currency: 'BDT' | 'USD' | string;
+  currency: string;
   principal_amount: number | string;
   current_value: number | string;
   interest_or_return_pct: number | string;
@@ -178,6 +179,7 @@ export interface MediaItem {
   preview_url: string;
   workspace_id: string;
   tags: string;
+  is_public?: boolean | string;
   uploaded_at: string;
 }
 
@@ -237,6 +239,45 @@ export interface PublicExperienceItem {
   updated_at?: string;
 }
 
+export interface SecurityAuditLog {
+  id: string;
+  timestamp: string;
+  event_type: string;
+  actor: string;
+  ip_address: string;
+  target: string;
+  status: string;
+  details: string;
+}
+
+export interface CurrencyConfig {
+  code: string;
+  symbol: string;
+  rateToBdt: number;
+}
+
+export interface LayoutPreferences {
+  coreNavOrder: CoreNavId[];
+  overviewSectionOrder: Array<'kpis' | 'today_split' | 'workspaces'>;
+}
+
+export interface StorageAuditFolder {
+  folderId: string;
+  folderName: string;
+  parentGroup: string;
+  url: string;
+  fileCount: number;
+  matchedWorkspaceId: string;
+  matchedWorkspaceName: string;
+  workspaceStatus: string;
+  status: 'linked' | 'archived_ws' | 'name_mismatch' | 'orphan' | string;
+}
+
+export interface StorageAuditExtraTab {
+  tabName: string;
+  rowCount: number;
+}
+
 export interface LifeOSBundle {
   config: Record<string, string>;
   sidebarGroups?: SidebarGroup[];
@@ -258,6 +299,7 @@ export interface LifeOSBundle {
   publicExperience: PublicExperienceItem[];
   writings: WritingItem[];
   socialDrafts: SocialDraft[];
+  auditLogs?: SecurityAuditLog[];
 }
 
 export interface AuthStatusResponse {
@@ -266,4 +308,6 @@ export interface AuthStatusResponse {
   envPasswordConfigured: boolean;
   gasConfigured?: boolean;
   missingEnv?: string[];
+  hasPin?: boolean;
+  stepUpUnlocked?: boolean;
 }

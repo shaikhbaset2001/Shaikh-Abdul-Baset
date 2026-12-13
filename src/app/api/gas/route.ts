@@ -1,6 +1,11 @@
 import { revalidatePath } from 'next/cache';
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyBearerRequest } from '@/lib/server/auth';
+import {
+  getClientIp,
+  logSecurityEvent,
+  verifyBearerRequestAsync,
+  verifyStepUpRequestAsync,
+} from '@/lib/server/auth';
 import { callAppsScript, invalidatePublicBundleCache } from '@/lib/server/gasClient';
 
 export const dynamic = 'force-dynamic';
@@ -10,12 +15,18 @@ const ALLOWED_ACTIONS = new Set([
   'bootstrap',
   'upsertRow',
   'deleteRow',
+  'bulkDeleteRows',
+  'bulkUpdateRows',
   'createWorkspace',
   'updateWorkspace',
   'deleteWorkspace',
+  'restoreWorkspace',
+  'auditStorage',
+  'cleanupDriveFolders',
   'saveSchemaField',
   'deleteSchemaField',
   'uploadMedia',
+  'updateMedia',
   'deleteMedia',
   'updateConfig',
   'updatePublicProfile',
@@ -28,8 +39,21 @@ const PUBLIC_CACHE_INVALIDATING_TABS = new Set([
   'Writings',
 ]);
 
+function requiresStepUpVerification(action: string, payload: Record<string, unknown>): boolean {
+  if (action === 'deleteWorkspace' && Boolean(payload.hardDelete)) return true;
+  if (action === 'cleanupDriveFolders') return true;
+  if (action === 'bulkDeleteRows') return true;
+  if (action === 'updateConfig') return true;
+  if (action === 'updatePublicProfile') return true;
+  if (action === 'saveSchemaField' || action === 'deleteSchemaField') return true;
+  if (action === 'deleteRow' && String(payload.sheetName || '') === 'Finance_Accounts') return true;
+  if (action === 'upsertRow' && String(payload.sheetName || '') === 'Finance_Accounts') return true;
+  return false;
+}
+
 export async function POST(req: NextRequest) {
-  if (!verifyBearerRequest(req)) {
+  const ip = getClientIp(req);
+  if (!(await verifyBearerRequestAsync(req))) {
     return NextResponse.json(
       { ok: false, error: 'Unauthorized: Missing or invalid session token' },
       { status: 401 },
@@ -46,11 +70,32 @@ export async function POST(req: NextRequest) {
   const action = typeof body.action === 'string' ? body.action.trim() : '';
   const payload =
     body.payload && typeof body.payload === 'object'
-      ? (body.payload as Record<string, unknown>)
+      ? ({ ...(body.payload as Record<string, unknown>) })
       : {};
 
   if (!ALLOWED_ACTIONS.has(action)) {
     return NextResponse.json({ ok: false, error: `Unsupported action: ${action}` }, { status: 400 });
+  }
+
+  // Server-enforced Step-Up Verification Gate for destructive & critical mutations
+  if (requiresStepUpVerification(action, payload)) {
+    const stepUpOk = await verifyStepUpRequestAsync(req);
+    if (!stepUpOk) {
+      return NextResponse.json(
+        {
+          ok: false,
+          stepUpRequired: true,
+          error: 'Step-up security verification (Password / PIN) is required for this action.',
+        },
+        { status: 403 },
+      );
+    }
+  }
+
+  // Protect internal server security keys from arbitrary updateConfig tampering
+  if (action === 'updateConfig') {
+    delete payload.security_pin_hash;
+    delete payload.session_epoch;
   }
 
   if (action === 'uploadMedia') {
@@ -75,7 +120,10 @@ export async function POST(req: NextRequest) {
   if (
     result.ok &&
     (action === 'updatePublicProfile' ||
-      ((action === 'upsertRow' || action === 'deleteRow') &&
+      ((action === 'upsertRow' ||
+        action === 'deleteRow' ||
+        action === 'bulkDeleteRows' ||
+        action === 'bulkUpdateRows') &&
         PUBLIC_CACHE_INVALIDATING_TABS.has(String(payload.sheetName || ''))))
   ) {
     invalidatePublicBundleCache();
@@ -84,6 +132,19 @@ export async function POST(req: NextRequest) {
     } catch {
       // ignore outside request cache context
     }
+  }
+
+  if (result.ok && requiresStepUpVerification(action, payload)) {
+    const targetDesc =
+      String(payload.sheetName || payload.id || '') ||
+      (action === 'updateConfig' ? Object.keys(payload).join(', ') : action);
+    void logSecurityEvent({
+      event_type: `critical_${action}`,
+      ip_address: ip,
+      target: targetDesc.slice(0, 120),
+      status: 'success',
+      details: `Verified execution of ${action}.`,
+    });
   }
 
   if (!result.ok && result.notConfigured) {

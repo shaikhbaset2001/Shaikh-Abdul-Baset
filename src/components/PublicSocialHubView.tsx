@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Edit3, Globe, Plus, Trash2 } from 'lucide-react';
 import { pickLabel } from '../i18n/translations';
 import type {
@@ -17,6 +17,12 @@ interface PublicSocialHubViewProps {
   onUpdatePublicProfile: (profile: Record<string, string>) => Promise<boolean>;
   onUpsertRow: (sheetName: string, row: Record<string, unknown>) => Promise<boolean>;
   onDeleteRow: (sheetName: string, id: string) => Promise<boolean>;
+  onBulkDeleteRows: (sheetName: string, ids: string[]) => void;
+  onBulkUpdateRows: (
+    sheetName: string,
+    ids: string[],
+    updates: Record<string, unknown>,
+  ) => Promise<boolean>;
   onOpenPublicPreview: () => void;
 }
 
@@ -29,9 +35,14 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
   onUpdatePublicProfile,
   onUpsertRow,
   onDeleteRow,
+  onBulkDeleteRows,
+  onBulkUpdateRows,
   onOpenPublicPreview,
 }) => {
   const [activeTab, setActiveTab] = useState<HubTab>('profile');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // 1. Public Profile & Social Links Form
   const [fullName, setFullName] = useState(bundle.publicProfile.full_name || 'Shaikh Abdul Baset');
@@ -47,6 +58,21 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
   const [facebookUrl, setFacebookUrl] = useState(bundle.publicProfile.facebook_url || '');
   const [youtubeUrl, setYoutubeUrl] = useState(bundle.publicProfile.youtube_url || '');
   const [profileSaved, setProfileSaved] = useState(false);
+
+  useEffect(() => {
+    setFullName(bundle.publicProfile.full_name || 'Shaikh Abdul Baset');
+    setHeadline(bundle.publicProfile.headline || '');
+    setBio(bundle.publicProfile.bio || '');
+    setLocation(bundle.publicProfile.location || '');
+    setAvatarUrl(bundle.publicProfile.avatar_url || '');
+    setEmail(bundle.publicProfile.email || '');
+    setWebsiteUrl(bundle.publicProfile.website_url || '');
+    setGithubUrl(bundle.publicProfile.github_url || '');
+    setLinkedinUrl(bundle.publicProfile.linkedin_url || '');
+    setXUrl(bundle.publicProfile.x_url || '');
+    setFacebookUrl(bundle.publicProfile.facebook_url || '');
+    setYoutubeUrl(bundle.publicProfile.youtube_url || '');
+  }, [bundle.publicProfile]);
 
   // 2. Public Ventures & Projects Form
   const [showProjectForm, setShowProjectForm] = useState(false);
@@ -85,6 +111,7 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
 
   // 5. Social Drafts Form
   const [showSocialForm, setShowSocialForm] = useState(false);
+  const [editingSocialId, setEditingSocialId] = useState<string | null>(null);
   const [socPlatform, setSocPlatform] = useState('Facebook');
   const [socWs, setSocWs] = useState(bundle.workspaces[0]?.id || 'general');
   const [socTitle, setSocTitle] = useState('');
@@ -92,6 +119,17 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
   const [socMediaUrl, setSocMediaUrl] = useState('');
   const [socSchedule, setSocSchedule] = useState('');
   const [socStatus, setSocStatus] = useState<'idea' | 'draft' | 'ready' | 'published'>('draft');
+
+  const switchTab = (tab: HubTab) => {
+    setActiveTab(tab);
+    setSelectedIds([]);
+    setSearchQuery('');
+    setStatusFilter('all');
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -263,10 +301,39 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
     });
   };
 
+  const resetSocialForm = () => {
+    setEditingSocialId(null);
+    setSocPlatform('Facebook');
+    setSocWs(bundle.workspaces[0]?.id || 'general');
+    setSocTitle('');
+    setSocCaption('');
+    setSocMediaUrl('');
+    setSocSchedule('');
+    setSocStatus('draft');
+    setShowSocialForm(false);
+  };
+
+  const startEditSocial = (item: SocialDraft) => {
+    setEditingSocialId(item.id);
+    setSocPlatform(item.platform || 'Facebook');
+    setSocWs(item.workspace_id || bundle.workspaces[0]?.id || 'general');
+    setSocTitle(item.title || '');
+    setSocCaption(item.caption || '');
+    setSocMediaUrl(item.media_url || '');
+    setSocSchedule(item.scheduled_at ? String(item.scheduled_at).slice(0, 16) : '');
+    setSocStatus(
+      item.status === 'idea' || item.status === 'ready' || item.status === 'published'
+        ? item.status
+        : 'draft',
+    );
+    setShowSocialForm(true);
+  };
+
   const handleSaveSocialDraft = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!socTitle.trim() && !socCaption.trim()) return;
     const ok = await onUpsertRow('Social_Drafts', {
+      ...(editingSocialId ? { id: editingSocialId } : {}),
       platform: socPlatform,
       workspace_id: socWs,
       title: socTitle.trim(),
@@ -276,16 +343,69 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
       status: socStatus,
     } satisfies Partial<SocialDraft>);
     if (ok) {
-      setSocTitle('');
-      setSocCaption('');
-      setSocMediaUrl('');
-      setSocSchedule('');
-      setShowSocialForm(false);
+      resetSocialForm();
     }
   };
 
-  const publicProjects = bundle.publicProjects || [];
-  const publicExperience = bundle.publicExperience || [];
+  const publicProjects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (bundle.publicProjects || []).filter((p) => {
+      if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        String(p.title).toLowerCase().includes(q) ||
+        String(p.role_or_tag).toLowerCase().includes(q) ||
+        String(p.description).toLowerCase().includes(q)
+      );
+    });
+  }, [bundle.publicProjects, searchQuery, statusFilter]);
+
+  const publicExperience = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (bundle.publicExperience || []).filter((e) => {
+      if (statusFilter !== 'all' && e.entry_type !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        String(e.title).toLowerCase().includes(q) ||
+        String(e.organization).toLowerCase().includes(q) ||
+        String(e.summary).toLowerCase().includes(q)
+      );
+    });
+  }, [bundle.publicExperience, searchQuery, statusFilter]);
+
+  const filteredWritings = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bundle.writings.filter((w) => {
+      if (statusFilter !== 'all' && w.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        String(w.title).toLowerCase().includes(q) ||
+        String(w.category).toLowerCase().includes(q) ||
+        String(w.tags).toLowerCase().includes(q)
+      );
+    });
+  }, [bundle.writings, searchQuery, statusFilter]);
+
+  const filteredSocials = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bundle.socialDrafts.filter((s) => {
+      if (statusFilter !== 'all' && s.status !== statusFilter && s.platform !== statusFilter)
+        return false;
+      if (!q) return true;
+      return (
+        String(s.title).toLowerCase().includes(q) ||
+        String(s.caption).toLowerCase().includes(q) ||
+        String(s.platform).toLowerCase().includes(q)
+      );
+    });
+  }, [bundle.socialDrafts, searchQuery, statusFilter]);
+
+  const sheetForTab: Record<Exclude<HubTab, 'profile'>, string> = {
+    projects: 'Public_Projects',
+    experience: 'Public_Experience',
+    writings: 'Writings',
+    social: 'Social_Drafts',
+  };
 
   return (
     <div className="space-y-6">
@@ -303,7 +423,7 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => switchTab(tab.id)}
               className={`rounded-md px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === tab.id
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
@@ -324,6 +444,103 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
           <span>{lang === 'bn' ? 'লাইভ পাবলিক ওয়েবসাইট (/)' : 'View Live Website (/)'}</span>
         </button>
       </div>
+
+      {activeTab !== 'profile' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={lang === 'bn' ? 'খুঁজুন...' : 'Search...'}
+              className="w-52 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+            />
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+            >
+              <option value="all">{lang === 'bn' ? 'সকল' : 'All'}</option>
+              {activeTab === 'projects' && (
+                <>
+                  <option value="active">Active</option>
+                  <option value="launched">Launched</option>
+                  <option value="building">Building</option>
+                  <option value="archived">Archived</option>
+                </>
+              )}
+              {activeTab === 'experience' && (
+                <>
+                  <option value="experience">Experience</option>
+                  <option value="education">Education</option>
+                </>
+              )}
+              {activeTab === 'writings' && (
+                <>
+                  <option value="published">Published</option>
+                  <option value="draft">Draft</option>
+                </>
+              )}
+              {activeTab === 'social' && (
+                <>
+                  <option value="idea">Idea</option>
+                  <option value="draft">Draft</option>
+                  <option value="ready">Ready</option>
+                  <option value="published">Published</option>
+                  <option value="Facebook">Facebook</option>
+                  <option value="LinkedIn">LinkedIn</option>
+                  <option value="YouTube">YouTube</option>
+                </>
+              )}
+            </select>
+          </div>
+
+          {selectedIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {activeTab === 'writings' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onBulkUpdateRows('Writings', selectedIds, {
+                      status: 'published',
+                      published_at: new Date().toISOString(),
+                    });
+                    setSelectedIds([]);
+                  }}
+                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 cursor-pointer"
+                >
+                  {lang === 'bn' ? 'সব পাবলিশ করুন' : 'Publish Selected'}
+                </button>
+              )}
+              {activeTab === 'social' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onBulkUpdateRows('Social_Drafts', selectedIds, { status: 'ready' });
+                    setSelectedIds([]);
+                  }}
+                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 cursor-pointer"
+                >
+                  {lang === 'bn' ? 'Ready করুন' : 'Mark Ready'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onBulkDeleteRows(sheetForTab[activeTab], selectedIds);
+                  setSelectedIds([]);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  {lang === 'bn' ? `মুছুন (${selectedIds.length})` : `Delete (${selectedIds.length})`}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* TAB 1: PUBLIC PROFILE & SOCIAL LINKS */}
       {activeTab === 'profile' && (
@@ -616,21 +833,29 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {publicProjects.map((proj) => (
                 <div key={proj.id} className="flex flex-wrap items-center justify-between gap-4 py-4">
-                  <div className="max-w-xl">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      {proj.title}
-                    </h3>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {proj.role_or_tag || 'Venture'} · {proj.status || 'active'} ·{' '}
-                      {proj.visible === false || String(proj.visible).toLowerCase() === 'false'
-                        ? 'Hidden'
-                        : 'Public'}
-                    </p>
-                    {proj.description && (
-                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                        {proj.description}
+                  <div className="flex items-start gap-3 max-w-xl">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={selectedIds.includes(proj.id)}
+                      onChange={() => toggleSelect(proj.id)}
+                    />
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        {proj.title}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        {proj.role_or_tag || 'Venture'} · {proj.status || 'active'} ·{' '}
+                        {proj.visible === false || String(proj.visible).toLowerCase() === 'false'
+                          ? 'Hidden'
+                          : 'Public'}
                       </p>
-                    )}
+                      {proj.description && (
+                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                          {proj.description}
+                        </p>
+                      )}
+                    </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -803,20 +1028,28 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {publicExperience.map((item) => (
                 <div key={item.id} className="flex flex-wrap items-center justify-between gap-4 py-4">
-                  <div className="max-w-xl">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      {item.title}
-                    </h3>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {item.entry_type === 'education' ? 'Education' : 'Experience'} ·{' '}
-                      {item.organization}
-                      {item.start_date ? ` · ${item.start_date} — ${item.end_date || 'Present'}` : ''}
-                    </p>
-                    {item.summary && (
-                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                        {item.summary}
+                  <div className="flex items-start gap-3 max-w-xl">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={selectedIds.includes(item.id)}
+                      onChange={() => toggleSelect(item.id)}
+                    />
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        {item.title}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        {item.entry_type === 'education' ? 'Education' : 'Experience'} ·{' '}
+                        {item.organization}
+                        {item.start_date ? ` · ${item.start_date} — ${item.end_date || 'Present'}` : ''}
                       </p>
-                    )}
+                      {item.summary && (
+                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                          {item.summary}
+                        </p>
+                      )}
+                    </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -946,23 +1179,31 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
             </form>
           )}
 
-          {bundle.writings.length === 0 ? (
+          {filteredWritings.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-200 p-10 text-center dark:border-slate-800">
               <p className="text-sm text-slate-500 dark:text-slate-400">
                 {lang === 'bn'
-                  ? 'এখনো কোনো লেখা যুক্ত করা হয়নি।'
-                  : 'No writings or articles created yet.'}
+                  ? 'কোনো লেখা পাওয়া যায়নি।'
+                  : 'No writings or articles found.'}
               </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {bundle.writings.map((wr) => (
+              {filteredWritings.map((wr) => (
                 <div key={wr.id} className="flex flex-wrap items-center justify-between gap-4 py-4">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">{wr.title}</h3>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {wr.category || 'Uncategorized'} · {wr.status}
-                    </p>
+                  <div className="flex items-start gap-3">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={selectedIds.includes(wr.id)}
+                      onChange={() => toggleSelect(wr.id)}
+                    />
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">{wr.title}</h3>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        {wr.category || 'Uncategorized'} · {wr.status}
+                      </p>
+                    </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -1019,7 +1260,10 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setShowSocialForm(!showSocialForm)}
+              onClick={() => {
+                resetSocialForm();
+                setShowSocialForm(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -1102,7 +1346,7 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
               <div className="flex justify-end gap-2 sm:col-span-3">
                 <button
                   type="button"
-                  onClick={() => setShowSocialForm(false)}
+                  onClick={resetSocialForm}
                   className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium dark:border-slate-700 cursor-pointer"
                 >
                   {lang === 'bn' ? 'বাতিল' : 'Cancel'}
@@ -1112,44 +1356,71 @@ export const PublicSocialHubView: React.FC<PublicSocialHubViewProps> = ({
                   disabled={saving}
                   className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                 >
-                  {lang === 'bn' ? 'ড্রাফট সেভ করুন' : 'Save Draft'}
+                  {editingSocialId
+                    ? lang === 'bn'
+                      ? 'আপডেট সেভ করুন'
+                      : 'Update Draft'
+                    : lang === 'bn'
+                      ? 'ড্রাফট সেভ করুন'
+                      : 'Save Draft'}
                 </button>
               </div>
             </form>
           )}
 
-          {bundle.socialDrafts.length === 0 ? (
+          {filteredSocials.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-200 p-10 text-center dark:border-slate-800">
               <p className="text-sm text-slate-500 dark:text-slate-400">
                 {lang === 'bn'
-                  ? 'এখনো কোনো সোশ্যাল কন্টেন্ট ড্রাফট তৈরি করা হয়নি।'
-                  : 'No social content drafts created yet.'}
+                  ? 'কোনো সোশ্যাল কন্টেন্ট ড্রাফট পাওয়া যায়নি।'
+                  : 'No social content drafts found.'}
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {bundle.socialDrafts.map((item) => (
+              {filteredSocials.map((item) => (
                 <div
                   key={item.id}
                   className="rounded-lg border border-slate-200 p-4 dark:border-slate-800"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
-                        {item.platform} · {item.status}
-                        {item.scheduled_at ? ` · ${item.scheduled_at.replace('T', ' ')}` : ''}
-                      </p>
-                      <h3 className="mt-1 text-sm font-bold text-slate-900 dark:text-white">
-                        {item.title || item.platform}
-                      </h3>
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={selectedIds.includes(item.id)}
+                        onChange={() => toggleSelect(item.id)}
+                      />
+                      <div>
+                        <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
+                          {item.platform} · {item.status}
+                          {item.scheduled_at
+                            ? ` · ${String(item.scheduled_at).replace('T', ' ')}`
+                            : ''}
+                        </p>
+                        <h3 className="mt-1 text-sm font-bold text-slate-900 dark:text-white">
+                          {item.title || item.platform}
+                        </h3>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteRow('Social_Drafts', item.id)}
-                      className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => startEditSocial(item)}
+                        aria-label="Edit social draft"
+                        className="rounded p-1 text-slate-400 hover:text-teal-700 cursor-pointer"
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteRow('Social_Drafts', item.id)}
+                        aria-label="Delete social draft"
+                        className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
                   {item.caption && (
                     <p className="mt-2 whitespace-pre-wrap text-xs text-slate-600 dark:text-slate-300">
