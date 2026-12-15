@@ -4,11 +4,14 @@ import {
   CheckCircle2,
   Circle,
   Clock,
+  FileText,
+  GitBranch,
   Plus,
   Target,
   Wallet,
 } from 'lucide-react';
 import { pickLabel } from '../i18n/translations';
+import { stripMentionMarkup } from '../lib/mentions';
 import {
   convertCurrency,
   formatMoneyValue,
@@ -391,6 +394,124 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       </div>
   );
 
+  const activePlans = (bundle.planNodes || [])
+    .filter((n) => n.status !== 'done')
+    .sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999'))
+    .slice(0, 5);
+
+  const pinnedNotes = (bundle.knowledgeNotes || [])
+    .slice()
+    .sort((a, b) => {
+      const p = Number(String(b.pinned) === 'true') - Number(String(a.pinned) === 'true');
+      if (p !== 0) return p;
+      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+    })
+    .slice(0, 5);
+
+  const plannerSummarySection = (
+    <div key="planner_summary" className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="inline-flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
+            <GitBranch className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+            <span>{lang === 'bn' ? 'সক্রিয় ট্রি প্ল্যান ও মাইলস্টোন' : 'Active Tree Plans'}</span>
+          </h2>
+          <button
+            type="button"
+            onClick={() => onNavigate('planner')}
+            className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+          >
+            {lang === 'bn' ? 'প্ল্যানার খুলুন' : 'Open Planner'}
+          </button>
+        </div>
+        {activePlans.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {lang === 'bn'
+              ? 'কোনো সক্রিয় ট্রি প্ল্যান নেই। প্ল্যানার ট্যাব থেকে নতুন ট্রি গোল তৈরি করুন।'
+              : 'No active plan nodes yet. Create a hierarchical roadmap in Tree Planner.'}
+          </p>
+        ) : (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {activePlans.map((p) => (
+              <li key={p.id} className="flex items-center justify-between gap-3 py-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigate(
+                      p.workspace_id && p.workspace_id !== 'general'
+                        ? `ws:${p.workspace_id}`
+                        : 'planner',
+                    )
+                  }
+                  className="min-w-0 flex-1 text-left cursor-pointer"
+                >
+                  <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {p.title}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {p.node_type}
+                    {p.due_date ? ` · ${p.due_date}` : ''}
+                  </p>
+                </button>
+                <span className="font-mono text-xs font-semibold tabular-nums text-teal-700 dark:text-teal-400">
+                  {Number(p.progress_pct || 0)}%
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="inline-flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
+            <FileText className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+            <span>{lang === 'bn' ? 'পিন ও সাম্প্রতিক স্মার্ট নোটস' : 'Pinned & Recent Smart Notes'}</span>
+          </h2>
+          <button
+            type="button"
+            onClick={() => onNavigate('planner')}
+            className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+          >
+            {lang === 'bn' ? 'সব নোট দেখুন' : 'All Notes'}
+          </button>
+        </div>
+        {pinnedNotes.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {lang === 'bn'
+              ? 'কোনো স্মার্ট নোট নেই। @ মেনশন দিয়ে আপনার প্রথম নোট লিখুন।'
+              : 'No smart notes yet. Write a note with @ mentions in Tree Planner & Notes.'}
+          </p>
+        ) : (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {pinnedNotes.map((n) => (
+              <li key={n.id} className="py-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigate(
+                      n.workspace_id && n.workspace_id !== 'general'
+                        ? `ws:${n.workspace_id}`
+                        : 'planner',
+                    )
+                  }
+                  className="block w-full text-left cursor-pointer"
+                >
+                  <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {n.title || 'Untitled Note'}
+                  </p>
+                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                    {stripMentionMarkup(n.content || '').slice(0, 90) || n.category}
+                  </p>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+
   const sectionsMap = {
     kpis: kpisSection,
     today_split: todaySplitSection,
@@ -400,6 +521,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   return (
     <div className="space-y-8">
       {layoutPrefs.overviewSectionOrder.map((secId) => sectionsMap[secId])}
+      {plannerSummarySection}
     </div>
   );
 };

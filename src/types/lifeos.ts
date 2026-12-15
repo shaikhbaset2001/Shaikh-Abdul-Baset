@@ -3,9 +3,11 @@ export type ThemeMode = 'light' | 'dark';
 
 export type CoreNavId =
   | 'overview'
+  | 'planner'
   | 'discipline'
   | 'finance'
   | 'media'
+  | 'google_hub'
   | 'public_hub'
   | 'settings';
 
@@ -34,7 +36,15 @@ export interface Workspace {
   created_at: string;
 }
 
-export type FieldType = 'text' | 'textarea' | 'number' | 'date' | 'select' | 'url' | 'currency';
+export type FieldType =
+  | 'text'
+  | 'textarea'
+  | 'richtext'
+  | 'number'
+  | 'date'
+  | 'select'
+  | 'url'
+  | 'currency';
 
 export interface SchemaField {
   id: string;
@@ -278,6 +288,121 @@ export interface StorageAuditExtraTab {
   rowCount: number;
 }
 
+export type PlanNodeType = 'goal' | 'milestone' | 'task' | 'note' | 'decision';
+export type PlanNodeStatus = 'todo' | 'in_progress' | 'done' | 'blocked';
+
+export interface PlanNode {
+  id: string;
+  workspace_id: string;
+  parent_id: string;
+  title: string;
+  node_type: PlanNodeType | string;
+  status: PlanNodeStatus | string;
+  priority: string;
+  due_date: string;
+  progress_pct: number | string;
+  rich_content: string;
+  mentions_json: string;
+  sort_order: number | string;
+  is_public?: boolean | string;
+  google_task_id?: string;
+  google_event_id?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface KnowledgeNote {
+  id: string;
+  workspace_id: string;
+  title: string;
+  category: string;
+  tags: string;
+  content: string;
+  mentions_json: string;
+  pinned?: boolean | string;
+  is_public?: boolean | string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ContactRecord {
+  id: string;
+  google_resource_name?: string;
+  full_name: string;
+  email: string;
+  phone: string;
+  organization: string;
+  role: string;
+  photo_url?: string;
+  notes?: string;
+  source: 'google' | 'manual' | string;
+  updated_at?: string;
+}
+
+export interface PublicRoadmapItem {
+  id: string;
+  parent_id: string;
+  title: string;
+  node_type: string;
+  status: string;
+  due_date: string;
+  progress_pct: number;
+  summary: string;
+}
+
+export interface PublicNoteItem {
+  id: string;
+  title: string;
+  category: string;
+  tags: string;
+  content: string;
+  updated_at: string;
+}
+
+export interface PublicGalleryItem {
+  id: string;
+  file_name: string;
+  preview_url: string;
+  drive_url: string;
+  tags: string;
+  uploaded_at: string;
+}
+
+export interface GoogleCalendarEvent {
+  id: string;
+  summary: string;
+  description?: string;
+  start: string;
+  end: string;
+  htmlLink?: string;
+  location?: string;
+}
+
+export interface GoogleTaskListItem {
+  id: string;
+  title: string;
+}
+
+export interface GoogleTaskItem {
+  id: string;
+  listId: string;
+  title: string;
+  notes?: string;
+  due?: string;
+  status: 'needsAction' | 'completed' | string;
+}
+
+export interface GooglePhotoItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  thumbnailLink?: string;
+  webViewLink?: string;
+  webContentLink?: string;
+  createdTime?: string;
+  size?: string;
+}
+
 export interface LifeOSBundle {
   config: Record<string, string>;
   sidebarGroups?: SidebarGroup[];
@@ -299,6 +424,9 @@ export interface LifeOSBundle {
   publicExperience: PublicExperienceItem[];
   writings: WritingItem[];
   socialDrafts: SocialDraft[];
+  planNodes?: PlanNode[];
+  knowledgeNotes?: KnowledgeNote[];
+  contacts?: ContactRecord[];
   auditLogs?: SecurityAuditLog[];
 }
 

@@ -195,3 +195,112 @@ export async function fetchPublicShowcase(): Promise<{
 }> {
   return requestJson('/api/public');
 }
+
+async function requestGoogleApi<T>(
+  url: string,
+  googleToken: string,
+  options: RequestInit = {},
+): Promise<T & { ok: boolean; error?: string; googleTokenExpired?: boolean }> {
+  const headers = new Headers(options.headers || {});
+  headers.set('X-Google-Token', googleToken);
+  if (!headers.has('Content-Type') && options.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (memoryToken) {
+    headers.set('Authorization', `Bearer ${memoryToken}`);
+  }
+  const res = await fetch(url, { ...options, headers });
+  const data = (await res.json()) as T & {
+    ok: boolean;
+    error?: string;
+    googleTokenExpired?: boolean;
+  };
+  if (res.status === 401 && data.googleTokenExpired) {
+    return { ...data, ok: false, googleTokenExpired: true };
+  }
+  if (res.status === 401 && !data.googleTokenExpired) {
+    setAuthToken(null);
+  }
+  return data;
+}
+
+export async function fetchGoogleContacts(googleToken: string) {
+  return requestGoogleApi<{ contacts?: import('../types/lifeos').ContactRecord[] }>(
+    '/api/google/contacts',
+    googleToken,
+  );
+}
+
+export async function fetchGoogleCalendarEvents(googleToken: string) {
+  return requestGoogleApi<{ events?: import('../types/lifeos').GoogleCalendarEvent[] }>(
+    '/api/google/calendar',
+    googleToken,
+  );
+}
+
+export async function createGoogleCalendarEvent(
+  googleToken: string,
+  payload: {
+    summary: string;
+    description?: string;
+    startIso: string;
+    endIso?: string;
+    allDayDate?: string;
+    location?: string;
+  },
+) {
+  return requestGoogleApi<{ event?: import('../types/lifeos').GoogleCalendarEvent }>(
+    '/api/google/calendar',
+    googleToken,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function fetchGoogleTasks(googleToken: string, listId?: string) {
+  const qs = listId ? `?listId=${encodeURIComponent(listId)}` : '';
+  return requestGoogleApi<{
+    taskLists?: import('../types/lifeos').GoogleTaskListItem[];
+    activeListId?: string;
+    tasks?: import('../types/lifeos').GoogleTaskItem[];
+  }>(`/api/google/tasks${qs}`, googleToken);
+}
+
+export async function createGoogleTask(
+  googleToken: string,
+  payload: { listId?: string; title: string; notes?: string; due?: string },
+) {
+  return requestGoogleApi<{ task?: import('../types/lifeos').GoogleTaskItem }>(
+    '/api/google/tasks',
+    googleToken,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function updateGoogleTaskStatus(
+  googleToken: string,
+  payload: { listId?: string; taskId: string; completed: boolean },
+) {
+  return requestGoogleApi<{ task?: import('../types/lifeos').GoogleTaskItem }>(
+    '/api/google/tasks',
+    googleToken,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function fetchGooglePhotos(googleToken: string, query = '') {
+  const qs = query ? `?q=${encodeURIComponent(query)}` : '';
+  return requestGoogleApi<{ photos?: import('../types/lifeos').GooglePhotoItem[] }>(
+    `/api/google/photos${qs}`,
+    googleToken,
+  );
+}
+

@@ -1,4 +1,11 @@
-import type { PublicExperienceItem, PublicProjectItem, WritingItem } from '@/types/lifeos';
+import type {
+  PublicExperienceItem,
+  PublicGalleryItem,
+  PublicNoteItem,
+  PublicProjectItem,
+  PublicRoadmapItem,
+  WritingItem,
+} from '@/types/lifeos';
 
 export interface GasConfigStatus {
   configured: boolean;
@@ -11,6 +18,22 @@ export interface PublicBundleData {
   publicProjects: PublicProjectItem[];
   publicExperience: PublicExperienceItem[];
   writings: WritingItem[];
+  publicRoadmaps: PublicRoadmapItem[];
+  publicNotes: PublicNoteItem[];
+  publicGallery: PublicGalleryItem[];
+}
+
+function scrubPublicMentionText(text: string): string {
+  if (!text) return '';
+  return String(text).replace(
+    /\[\[([a-z_]+):([^|\]]+)\|([^\]]+)\]\]/gi,
+    (_m, type: string, _id: string, label: string) => {
+      const lower = String(type || '').toLowerCase();
+      if (lower === 'date') return label;
+      if (lower === 'finance' || lower === 'contact') return '[Private Reference]';
+      return label;
+    },
+  );
 }
 
 const ALLOWED_GAS_HOSTS = new Set(['script.google.com', 'script.googleusercontent.com']);
@@ -138,6 +161,9 @@ const EMPTY_PUBLIC_BUNDLE: PublicBundleData = {
   publicProjects: [],
   publicExperience: [],
   writings: [],
+  publicRoadmaps: [],
+  publicNotes: [],
+  publicGallery: [],
 };
 
 export async function getPublicShowcaseBundle(): Promise<{
@@ -170,6 +196,10 @@ export async function getPublicShowcaseBundle(): Promise<{
     };
   }
 
+  const rawRoadmaps = Array.isArray(result.data.publicRoadmaps) ? result.data.publicRoadmaps : [];
+  const rawNotes = Array.isArray(result.data.publicNotes) ? result.data.publicNotes : [];
+  const rawGallery = Array.isArray(result.data.publicGallery) ? result.data.publicGallery : [];
+
   const normalized: PublicBundleData = {
     publicProfile: result.data.publicProfile || {},
     publicProjects: Array.isArray(result.data.publicProjects) ? result.data.publicProjects : [],
@@ -177,6 +207,15 @@ export async function getPublicShowcaseBundle(): Promise<{
       ? result.data.publicExperience
       : [],
     writings: Array.isArray(result.data.writings) ? result.data.writings : [],
+    publicRoadmaps: rawRoadmaps.map((item) => ({
+      ...item,
+      summary: scrubPublicMentionText(item.summary || ''),
+    })),
+    publicNotes: rawNotes.map((note) => ({
+      ...note,
+      content: scrubPublicMentionText(note.content || ''),
+    })),
+    publicGallery: rawGallery,
   };
 
   setCachedPublicBundle(normalized);

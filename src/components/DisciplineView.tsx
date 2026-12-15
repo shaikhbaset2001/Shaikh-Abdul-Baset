@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   CalendarClock,
+  CalendarPlus,
   CheckCircle2,
   Circle,
   Flame,
@@ -11,8 +12,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { pickLabel } from '../i18n/translations';
+import type { MentionCandidate } from '../lib/mentions';
 import { DEFAULT_DISCIPLINE_PRIORITIES, getStringListConfig } from '../lib/systemConfig';
 import type {
+  ActiveNavId,
   GoalMilestone,
   Habit,
   LangMode,
@@ -20,10 +23,12 @@ import type {
   ReviewJournal,
   RoutineBlock,
 } from '../types/lifeos';
+import { RichNoteEditor, RichTextRenderer } from './RichNoteEditor';
 
 interface DisciplineViewProps {
   lang: LangMode;
   bundle: LifeOSBundle;
+  candidates?: MentionCandidate[];
   saving: boolean;
   onUpsertRow: (sheetName: string, row: Record<string, unknown>) => Promise<boolean>;
   onDeleteRow: (sheetName: string, id: string) => Promise<boolean>;
@@ -34,6 +39,8 @@ interface DisciplineViewProps {
     updates: Record<string, unknown>,
   ) => Promise<boolean>;
   onToggleHabitLog: (habitId: string, dateStr: string) => Promise<void>;
+  onNavigate?: (nav: ActiveNavId) => void;
+  onPushDateToCalendar?: (dateIso: string, contextTitle?: string) => void;
 }
 
 type DisciplineTab = 'habits' | 'routine' | 'reviews' | 'goals';
@@ -52,12 +59,15 @@ function getLast7Days(): string[] {
 export const DisciplineView: React.FC<DisciplineViewProps> = ({
   lang,
   bundle,
+  candidates = [],
   saving,
   onUpsertRow,
   onDeleteRow,
   onBulkDeleteRows,
   onBulkUpdateRows,
   onToggleHabitLog,
+  onNavigate,
+  onPushDateToCalendar,
 }) => {
   const [activeTab, setActiveTab] = useState<DisciplineTab>('habits');
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -1055,6 +1065,21 @@ export const DisciplineView: React.FC<DisciplineViewProps> = ({
                     >
                       {blk.status}
                     </button>
+                    {onPushDateToCalendar && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPushDateToCalendar(
+                            String(blk.block_date).slice(0, 10) || selectedDate,
+                            `${blk.title} (${blk.start_time}–${blk.end_time})`,
+                          )
+                        }
+                        title={lang === 'bn' ? 'Google Calendar-এ পাঠান' : 'Push to Google Calendar'}
+                        className="rounded p-1.5 text-slate-400 hover:text-teal-700 cursor-pointer"
+                      >
+                        <CalendarPlus className="h-4 w-4" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => startEditBlock(blk)}
@@ -1147,13 +1172,20 @@ export const DisciplineView: React.FC<DisciplineViewProps> = ({
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium">
-                  {lang === 'bn' ? 'প্রধান অর্জন ও হাইলাইটস' : 'Key Highlights & Wins'}
+                  {lang === 'bn'
+                    ? 'প্রধান অর্জন ও হাইলাইটস (@ মেনশন সাপোর্ট)'
+                    : 'Key Highlights & Wins (@ mentions supported)'}
                 </label>
-                <textarea
-                  rows={2}
+                <RichNoteEditor
+                  lang={lang}
                   value={revHighlights}
-                  onChange={(e) => setRevHighlights(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  onChange={setRevHighlights}
+                  candidates={candidates}
+                  rows={3}
+                  compact
+                  onNavigate={onNavigate}
+                  onPushDateToCalendar={onPushDateToCalendar}
+                  contextTitle={revLabel}
                 />
               </div>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1161,22 +1193,32 @@ export const DisciplineView: React.FC<DisciplineViewProps> = ({
                   <label className="mb-1 block text-xs font-medium">
                     {lang === 'bn' ? 'শিক্ষা (Lessons Learned)' : 'Lessons Learned'}
                   </label>
-                  <textarea
-                    rows={2}
+                  <RichNoteEditor
+                    lang={lang}
                     value={revLessons}
-                    onChange={(e) => setRevLessons(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    onChange={setRevLessons}
+                    candidates={candidates}
+                    rows={3}
+                    compact
+                    onNavigate={onNavigate}
+                    onPushDateToCalendar={onPushDateToCalendar}
+                    contextTitle={revLabel}
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium">
                     {lang === 'bn' ? 'পরবর্তী উন্নতির ক্ষেত্র' : 'Next Improvements'}
                   </label>
-                  <textarea
-                    rows={2}
+                  <RichNoteEditor
+                    lang={lang}
                     value={revImprovements}
-                    onChange={(e) => setRevImprovements(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    onChange={setRevImprovements}
+                    candidates={candidates}
+                    rows={3}
+                    compact
+                    onNavigate={onNavigate}
+                    onPushDateToCalendar={onPushDateToCalendar}
+                    contextTitle={revLabel}
                   />
                 </div>
               </div>
@@ -1258,22 +1300,43 @@ export const DisciplineView: React.FC<DisciplineViewProps> = ({
                   </div>
                   <div className="mt-3 grid grid-cols-1 gap-3 text-xs text-slate-700 sm:grid-cols-3 dark:text-slate-300">
                     <div>
-                      <p className="font-semibold text-slate-900 dark:text-white">
+                      <p className="mb-1 font-semibold text-slate-900 dark:text-white">
                         {lang === 'bn' ? 'হাইলাইটস' : 'Highlights'}
                       </p>
-                      <p className="mt-1 whitespace-pre-wrap">{rev.highlights || '—'}</p>
+                      <RichTextRenderer
+                        lang={lang}
+                        content={rev.highlights || ''}
+                        candidates={candidates}
+                        onNavigate={onNavigate}
+                        onPushDateToCalendar={onPushDateToCalendar}
+                        contextTitle={rev.period_label}
+                      />
                     </div>
                     <div>
-                      <p className="font-semibold text-slate-900 dark:text-white">
+                      <p className="mb-1 font-semibold text-slate-900 dark:text-white">
                         {lang === 'bn' ? 'শিক্ষা' : 'Lessons'}
                       </p>
-                      <p className="mt-1 whitespace-pre-wrap">{rev.lessons || '—'}</p>
+                      <RichTextRenderer
+                        lang={lang}
+                        content={rev.lessons || ''}
+                        candidates={candidates}
+                        onNavigate={onNavigate}
+                        onPushDateToCalendar={onPushDateToCalendar}
+                        contextTitle={rev.period_label}
+                      />
                     </div>
                     <div>
-                      <p className="font-semibold text-slate-900 dark:text-white">
+                      <p className="mb-1 font-semibold text-slate-900 dark:text-white">
                         {lang === 'bn' ? 'পরবর্তী পদক্ষেপ' : 'Improvements'}
                       </p>
-                      <p className="mt-1 whitespace-pre-wrap">{rev.improvements || '—'}</p>
+                      <RichTextRenderer
+                        lang={lang}
+                        content={rev.improvements || ''}
+                        candidates={candidates}
+                        onNavigate={onNavigate}
+                        onPushDateToCalendar={onPushDateToCalendar}
+                        contextTitle={rev.period_label}
+                      />
                     </div>
                   </div>
                 </article>

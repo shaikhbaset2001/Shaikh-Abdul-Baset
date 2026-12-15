@@ -1,21 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  FileText,
   Flame,
   FolderOpen,
+  GitBranch,
   Globe,
   Layers,
   Search,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { pickLabel } from '../i18n/translations';
-import type { ActiveNavId, LangMode, LifeOSBundle } from '../types/lifeos';
+import { mergeContacts, stripMentionMarkup } from '../lib/mentions';
+import type { ActiveNavId, ContactRecord, LangMode, LifeOSBundle } from '../types/lifeos';
 
 interface GlobalSearchModalProps {
   open: boolean;
   lang: LangMode;
   bundle: LifeOSBundle;
+  liveGoogleContacts?: ContactRecord[];
   onClose: () => void;
   onNavigate: (nav: ActiveNavId) => void;
 }
@@ -26,7 +31,7 @@ interface SearchHit {
   subtitle: string;
   category: string;
   nav: ActiveNavId;
-  kind: 'workspace' | 'discipline' | 'finance' | 'media' | 'public';
+  kind: 'workspace' | 'discipline' | 'finance' | 'media' | 'public' | 'planner' | 'note' | 'contact';
   searchBlob: string;
 }
 
@@ -34,6 +39,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   open,
   lang,
   bundle,
+  liveGoogleContacts = [],
   onClose,
   onNavigate,
 }) => {
@@ -214,8 +220,48 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       });
     }
 
+    for (const p of bundle.planNodes || []) {
+      const wsLabel = p.workspace_id ? wsNameMap.get(p.workspace_id) : '';
+      const plain = stripMentionMarkup(p.rich_content || '');
+      items.push({
+        id: `plan-${p.id}`,
+        title: p.title,
+        subtitle: `${p.node_type} · ${p.status} · ${p.progress_pct || 0}%${wsLabel ? ` · ${wsLabel}` : ''}`,
+        category: lang === 'bn' ? 'ট্রি প্ল্যান' : 'Tree Plan',
+        nav: p.workspace_id && wsNameMap.has(p.workspace_id) ? `ws:${p.workspace_id}` : 'planner',
+        kind: 'planner',
+        searchBlob: `${p.title} ${p.node_type} ${p.status} ${p.due_date || ''} ${plain} ${wsLabel || ''}`.toLowerCase(),
+      });
+    }
+
+    for (const n of bundle.knowledgeNotes || []) {
+      const wsLabel = n.workspace_id ? wsNameMap.get(n.workspace_id) : '';
+      const plain = stripMentionMarkup(n.content || '');
+      items.push({
+        id: `note-${n.id}`,
+        title: n.title,
+        subtitle: `${n.category || 'Note'}${wsLabel ? ` · ${wsLabel}` : ''}${n.tags ? ` · ${n.tags}` : ''}`,
+        category: lang === 'bn' ? 'স্মার্ট নোট' : 'Smart Note',
+        nav: n.workspace_id && wsNameMap.has(n.workspace_id) ? `ws:${n.workspace_id}` : 'planner',
+        kind: 'note',
+        searchBlob: `${n.title} ${n.category} ${n.tags} ${plain} ${wsLabel || ''}`.toLowerCase(),
+      });
+    }
+
+    for (const c of mergeContacts(bundle.contacts || [], liveGoogleContacts)) {
+      items.push({
+        id: `contact-${c.id}`,
+        title: c.full_name,
+        subtitle: [c.organization, c.role, c.email, c.phone].filter(Boolean).join(' · ') || c.source,
+        category: lang === 'bn' ? 'কনট্যাক্ট' : 'Contact',
+        nav: 'google_hub',
+        kind: 'contact',
+        searchBlob: `${c.full_name} ${c.email} ${c.phone} ${c.organization} ${c.role} ${c.notes || ''}`.toLowerCase(),
+      });
+    }
+
     return items;
-  }, [bundle, lang]);
+  }, [bundle, liveGoogleContacts, lang]);
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -230,6 +276,9 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     if (kind === 'finance') return Wallet;
     if (kind === 'media') return FolderOpen;
     if (kind === 'public') return Globe;
+    if (kind === 'planner') return GitBranch;
+    if (kind === 'note') return FileText;
+    if (kind === 'contact') return Users;
     return Layers;
   };
 
@@ -251,8 +300,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               lang === 'bn'
-                ? 'ডোমেইন, লেনদেন, হ্যাবিট, ফাইল বা ড্রাফট খুঁজুন...'
-                : 'Search workspaces, ledger, habits, media, or writings...'
+                ? 'ডোমেইন, ট্রি প্ল্যান, নোট, কনট্যাক্ট, লেনদেন বা ফাইল খুঁজুন...'
+                : 'Search workspaces, tree plans, notes, contacts, ledger, or media...'
             }
             className="w-full bg-transparent text-sm text-slate-900 outline-hidden placeholder:text-slate-400 dark:text-slate-100"
           />

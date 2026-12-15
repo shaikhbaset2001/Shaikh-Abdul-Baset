@@ -20,7 +20,7 @@
  * without overwriting your existing data or custom settings.
  */
 
-var SCHEMA_VERSION = '2.2.0';
+var SCHEMA_VERSION = '2.3.0';
 var ROOT_FOLDER_NAME = 'LifeOS_Master_Storage';
 var SECRET_PROP_KEY = 'APPS_SCRIPT_SECRET';
 var LEGACY_SECRET_PROP_KEY = 'LIFEOS_SECRET_TOKEN';
@@ -241,6 +241,51 @@ var SYSTEM_TABS = {
     'status',
     'external_post_id',
     'created_at',
+    'updated_at',
+  ],
+  Plan_Nodes: [
+    'id',
+    'workspace_id',
+    'parent_id',
+    'title',
+    'node_type',
+    'status',
+    'priority',
+    'due_date',
+    'progress_pct',
+    'rich_content',
+    'mentions_json',
+    'sort_order',
+    'is_public',
+    'google_task_id',
+    'google_event_id',
+    'created_at',
+    'updated_at',
+  ],
+  Knowledge_Notes: [
+    'id',
+    'workspace_id',
+    'title',
+    'category',
+    'tags',
+    'content',
+    'mentions_json',
+    'pinned',
+    'is_public',
+    'created_at',
+    'updated_at',
+  ],
+  Contacts_Directory: [
+    'id',
+    'google_resource_name',
+    'full_name',
+    'email',
+    'phone',
+    'organization',
+    'role',
+    'photo_url',
+    'notes',
+    'source',
     'updated_at',
   ],
 };
@@ -507,6 +552,14 @@ function handleBootstrap_(ss) {
   });
   var recentAudits = allAudits.slice(0, 150);
 
+  var planSheet = ensureSheetWithHeaders_(ss, 'Plan_Nodes', SYSTEM_TABS.Plan_Nodes);
+  var notesSheet = ensureSheetWithHeaders_(ss, 'Knowledge_Notes', SYSTEM_TABS.Knowledge_Notes);
+  var contactsSheet = ensureSheetWithHeaders_(
+    ss,
+    'Contacts_Directory',
+    SYSTEM_TABS.Contacts_Directory,
+  );
+
   return {
     ok: true,
     data: {
@@ -530,6 +583,9 @@ function handleBootstrap_(ss) {
       publicExperience: readSheetObjects_(ss.getSheetByName('Public_Experience')),
       writings: readSheetObjects_(ss.getSheetByName('Writings')),
       socialDrafts: readSheetObjects_(ss.getSheetByName('Social_Drafts')),
+      planNodes: readSheetObjects_(planSheet),
+      knowledgeNotes: readSheetObjects_(notesSheet),
+      contacts: readSheetObjects_(contactsSheet),
       auditLogs: recentAudits,
     },
   };
@@ -577,6 +633,16 @@ function handleAppendAuditLog_(ss, payload) {
   return { ok: true, entry: entry };
 }
 
+function scrubPrivateMentions_(text) {
+  if (!text) return '';
+  return String(text).replace(/\[\[([a-z_]+):([^|\]]+)\|([^\]]+)\]\]/gi, function (_, type, _id, label) {
+    var t = String(type || '').toLowerCase();
+    if (t === 'date') return label;
+    if (t === 'finance' || t === 'contact') return '[Private Reference]';
+    return label;
+  });
+}
+
 function handleGetPublicBundle_(ss) {
   var profileRows = readSheetObjects_(ss.getSheetByName('Public_Profile'));
   var publicProfile = {};
@@ -608,6 +674,56 @@ function handleGetPublicBundle_(ss) {
     }
   }
 
+  var allPlans = readSheetObjects_(ss.getSheetByName('Plan_Nodes'));
+  var publicRoadmaps = [];
+  for (var r = 0; r < allPlans.length; r++) {
+    if (String(allPlans[r].is_public) === 'true') {
+      publicRoadmaps.push({
+        id: allPlans[r].id,
+        parent_id: allPlans[r].parent_id || '',
+        title: allPlans[r].title || '',
+        node_type: allPlans[r].node_type || 'milestone',
+        status: allPlans[r].status || 'todo',
+        due_date: allPlans[r].due_date || '',
+        progress_pct: Number(allPlans[r].progress_pct) || 0,
+        summary: scrubPrivateMentions_(allPlans[r].rich_content || '').slice(0, 320),
+      });
+    }
+  }
+
+  var allNotes = readSheetObjects_(ss.getSheetByName('Knowledge_Notes'));
+  var publicNotes = [];
+  for (var n = 0; n < allNotes.length; n++) {
+    if (String(allNotes[n].is_public) === 'true') {
+      publicNotes.push({
+        id: allNotes[n].id,
+        title: allNotes[n].title || '',
+        category: allNotes[n].category || 'Note',
+        tags: allNotes[n].tags || '',
+        content: scrubPrivateMentions_(allNotes[n].content || ''),
+        updated_at: allNotes[n].updated_at || allNotes[n].created_at || '',
+      });
+    }
+  }
+
+  var allMedia = readSheetObjects_(ss.getSheetByName('Media_Index'));
+  var publicGallery = [];
+  for (var m = 0; m < allMedia.length; m++) {
+    if (
+      String(allMedia[m].is_public) === 'true' &&
+      String(allMedia[m].mime_type || '').indexOf('image/') === 0
+    ) {
+      publicGallery.push({
+        id: allMedia[m].id,
+        file_name: allMedia[m].file_name || '',
+        preview_url: allMedia[m].preview_url || '',
+        drive_url: allMedia[m].drive_url || '',
+        tags: allMedia[m].tags || '',
+        uploaded_at: allMedia[m].uploaded_at || '',
+      });
+    }
+  }
+
   return {
     ok: true,
     data: {
@@ -615,6 +731,9 @@ function handleGetPublicBundle_(ss) {
       publicProjects: visibleProjects,
       publicExperience: visibleExp,
       writings: publishedWritings,
+      publicRoadmaps: publicRoadmaps,
+      publicNotes: publicNotes,
+      publicGallery: publicGallery,
     },
   };
 }

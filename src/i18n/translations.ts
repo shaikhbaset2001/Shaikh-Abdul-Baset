@@ -4,9 +4,11 @@ export const copy = {
   bn: {
     brand: 'LifeOS কমান্ড',
     overview: 'ওভারভিউ / Overview',
+    planner: 'ট্রি প্ল্যানার ও নোটস',
     discipline: 'ডিসিপ্লিন ও রুটিন',
     finance: 'অর্থনীতি ও হিসাব',
     media: 'ড্রাইভ মিডিয়া ভল্ট',
+    googleHub: 'গুগল হাব (Contacts/Cal)',
     publicHub: 'পাবলিক প্রোফাইল ও সোশ্যাল',
     settings: 'সেটআপ ও সেটিংস',
     lifeDomains: 'লাইফ ডোমেইনসমূহ',
@@ -30,9 +32,11 @@ export const copy = {
   en: {
     brand: 'LifeOS Command',
     overview: 'Overview',
+    planner: 'Tree Planner & Notes',
     discipline: 'Discipline & Routine',
     finance: 'Finance & Accounts',
     media: 'Drive Media Vault',
+    googleHub: 'Google Workspace Hub',
     publicHub: 'Public & Social Hub',
     settings: 'Setup & Settings',
     lifeDomains: 'Life Domains',

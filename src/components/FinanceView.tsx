@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Link2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { pickLabel } from '../i18n/translations';
+import type { BacklinkEntry } from '../lib/mentions';
 import {
   convertCurrency,
   DEFAULT_ACCOUNT_TYPES,
@@ -10,6 +11,7 @@ import {
   getStringListConfig,
 } from '../lib/systemConfig';
 import type {
+  ActiveNavId,
   FinanceAccount,
   FinanceBudget,
   FinanceLedgerEntry,
@@ -17,10 +19,12 @@ import type {
   LangMode,
   LifeOSBundle,
 } from '../types/lifeos';
+import { BacklinksPanel } from './RichNoteEditor';
 
 interface FinanceViewProps {
   lang: LangMode;
   bundle: LifeOSBundle;
+  backlinksMap?: Map<string, BacklinkEntry[]>;
   displayCurrency: string;
   saving: boolean;
   onChangeCurrency: (curr: string) => void;
@@ -33,6 +37,7 @@ interface FinanceViewProps {
     updates: Record<string, unknown>,
   ) => Promise<boolean>;
   onUpdateConfig: (updates: Record<string, string>) => Promise<boolean>;
+  onNavigate?: (nav: ActiveNavId) => void;
 }
 
 type FinanceTab = 'ledger' | 'accounts' | 'budgets' | 'portfolio';
@@ -40,6 +45,7 @@ type FinanceTab = 'ledger' | 'accounts' | 'budgets' | 'portfolio';
 export const FinanceView: React.FC<FinanceViewProps> = ({
   lang,
   bundle,
+  backlinksMap = new Map<string, BacklinkEntry[]>(),
   displayCurrency,
   saving,
   onChangeCurrency,
@@ -48,8 +54,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   onBulkDeleteRows,
   onBulkUpdateRows,
   onUpdateConfig,
+  onNavigate,
 }) => {
   const [activeTab, setActiveTab] = useState<FinanceTab>('ledger');
+  const [inspectRefs, setInspectRefs] = useState<{ title: string; entries: BacklinkEntry[] } | null>(
+    null,
+  );
   const [filterWorkspace, setFilterWorkspace] = useState<string>('all');
   const [filterType, setFilterType] = useState<string>('all');
   const [filterMonth, setFilterMonth] = useState<string>('');
@@ -892,6 +902,24 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                       <td className="py-3 pr-4">
                         <p className="font-medium text-slate-900 dark:text-slate-100">
                           {tx.category}
+                          {(backlinksMap.get(`finance:${tx.id}`) || []).length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInspectRefs({
+                                  title: `${tx.category} (${tx.tx_date})`,
+                                  entries: backlinksMap.get(`finance:${tx.id}`) || [],
+                                })
+                              }
+                              className="ml-2 inline-flex items-center gap-0.5 font-mono text-[11px] font-normal text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+                            >
+                              <Link2 className="h-3 w-3" />
+                              <span>
+                                {(backlinksMap.get(`finance:${tx.id}`) || []).length}{' '}
+                                {lang === 'bn' ? 'রেফ' : 'refs'}
+                              </span>
+                            </button>
+                          )}
                         </p>
                         {tx.description && (
                           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1147,6 +1175,24 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     </p>
                     {acc.notes && (
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{acc.notes}</p>
+                    )}
+                    {(backlinksMap.get(`account:${acc.id}`) || []).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInspectRefs({
+                            title: acc.name,
+                            entries: backlinksMap.get(`account:${acc.id}`) || [],
+                          })
+                        }
+                        className="mt-2 inline-flex items-center gap-1 font-mono text-[11px] text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+                      >
+                        <Link2 className="h-3 w-3" />
+                        <span>
+                          {(backlinksMap.get(`account:${acc.id}`) || []).length}{' '}
+                          {lang === 'bn' ? 'নোটে উল্লিখিত' : 'note references'}
+                        </span>
+                      </button>
                     )}
                   </div>
                 );
@@ -1639,6 +1685,39 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               </table>
             </div>
           )}
+        </div>
+      )}
+
+      {inspectRefs && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
+          onClick={() => setInspectRefs(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-950"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                {inspectRefs.title}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setInspectRefs(null)}
+                className="rounded p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <BacklinksPanel
+              lang={lang}
+              backlinks={inspectRefs.entries}
+              onNavigate={(nav) => {
+                setInspectRefs(null);
+                onNavigate?.(nav);
+              }}
+            />
+          </div>
         </div>
       )}
     </div>

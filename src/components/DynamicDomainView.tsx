@@ -3,28 +3,51 @@ import {
   ArrowDown,
   ArrowUp,
   ExternalLink,
+  FileText,
+  GitBranch,
+  Globe,
+  Link2,
   Pencil,
+  Pin,
   Plus,
+  Save,
   Settings2,
+  Table2,
   Trash2,
 } from 'lucide-react';
 import { pickLabel } from '../i18n/translations';
+import {
+  serializeMentionsJson,
+  stripMentionMarkup,
+  type BacklinkEntry,
+  type MentionCandidate,
+} from '../lib/mentions';
 import { WORKSPACE_ICON_OPTIONS, WorkspaceIcon } from '../lib/workspaceIcons';
 import type {
+  ActiveNavId,
   DynamicRecord,
   FieldType,
+  KnowledgeNote,
   LangMode,
+  PlanNode,
   SchemaField,
   SidebarGroup,
   Workspace,
 } from '../types/lifeos';
+import { BacklinksPanel, RichNoteEditor } from './RichNoteEditor';
+import { TreePlannerPanel } from './TreePlannerPanel';
 
 interface DynamicDomainViewProps {
   lang: LangMode;
   workspace: Workspace;
+  allWorkspaces?: Workspace[];
   groups: SidebarGroup[];
   fields: SchemaField[];
   records: DynamicRecord[];
+  planNodes?: PlanNode[];
+  knowledgeNotes?: KnowledgeNote[];
+  candidates?: MentionCandidate[];
+  backlinksMap?: Map<string, BacklinkEntry[]>;
   saving: boolean;
   onUpsertRow: (sheetName: string, row: Record<string, unknown>) => Promise<boolean>;
   onDeleteRow: (sheetName: string, id: string) => Promise<boolean>;
@@ -39,6 +62,9 @@ interface DynamicDomainViewProps {
   onUpdateWorkspace: (ws: Partial<Workspace>) => Promise<boolean>;
   onArchiveWorkspace: (id: string) => Promise<boolean>;
   onPermanentDeleteWorkspace: (ws: Workspace) => void;
+  onNavigate?: (nav: ActiveNavId) => void;
+  onPushNodeToTask?: (node: PlanNode) => void;
+  onPushDateToCalendar?: (dateIso: string, contextTitle?: string) => void;
 }
 
 function isSafeHttpUrl(url: string): boolean {
@@ -53,9 +79,14 @@ function isSafeHttpUrl(url: string): boolean {
 export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
   lang,
   workspace,
+  allWorkspaces = [],
   groups,
   fields,
   records,
+  planNodes = [],
+  knowledgeNotes = [],
+  candidates = [],
+  backlinksMap = new Map<string, BacklinkEntry[]>(),
   saving,
   onUpsertRow,
   onDeleteRow,
@@ -66,7 +97,12 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
   onUpdateWorkspace,
   onArchiveWorkspace,
   onPermanentDeleteWorkspace,
+  onNavigate,
+  onPushNodeToTask,
+  onPushDateToCalendar,
 }) => {
+  const [viewMode, setViewMode] = useState<'records' | 'tree' | 'notes'>('records');
+  const [activeDomainNote, setActiveDomainNote] = useState<KnowledgeNote | null>(null);
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState('all');
   const [filterStatus, setFilterStatus] = useState('all');
@@ -95,8 +131,27 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
   const [deletingFieldConfirm, setDeletingFieldConfirm] = useState<string | null>(null);
   const [deleteSheetColChecked, setDeleteSheetColChecked] = useState(false);
 
+  const domainNotes = useMemo(
+    () =>
+      knowledgeNotes
+        .filter((n) => n.workspace_id === workspace.id)
+        .sort((a, b) =>
+          String(b.updated_at || b.created_at || '').localeCompare(
+            String(a.updated_at || a.created_at || ''),
+          ),
+        ),
+    [knowledgeNotes, workspace.id],
+  );
+
+  const domainPlanCount = useMemo(
+    () => planNodes.filter((p) => p.workspace_id === workspace.id).length,
+    [planNodes, workspace.id],
+  );
+
   // Reset local view state when switching workspaces
   useEffect(() => {
+    setViewMode('records');
+    setActiveDomainNote(null);
     setSearch('');
     setFilterCat('all');
     setFilterStatus('all');
@@ -463,10 +518,257 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
             </div>
           </form>
         )}
+        {/* Domain Mode Switcher: Records | Tree Plan | Smart Notes */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800/80">
+          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
+            {(
+              [
+                {
+                  id: 'records',
+                  icon: Table2,
+                  label: `${lang === 'bn' ? 'রেকর্ডস' : 'Records'} (${records.length})`,
+                },
+                {
+                  id: 'tree',
+                  icon: GitBranch,
+                  label: `${lang === 'bn' ? 'ট্রি প্ল্যান' : 'Tree Plan'} (${domainPlanCount})`,
+                },
+                {
+                  id: 'notes',
+                  icon: FileText,
+                  label: `${lang === 'bn' ? 'স্মার্ট নোটস' : 'Smart Notes'} (${domainNotes.length})`,
+                },
+              ] as const
+            ).map((m) => {
+              const Icon = m.icon;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setViewMode(m.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    viewMode === m.id
+                      ? 'bg-white text-teal-800 shadow-xs dark:bg-slate-800 dark:text-teal-300'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          {(backlinksMap.get(`domain:${workspace.id}`) || []).length > 0 && (
+            <span className="inline-flex items-center gap-1 font-mono text-xs text-teal-700 dark:text-teal-400">
+              <Link2 className="h-3.5 w-3.5" />
+              <span>
+                {(backlinksMap.get(`domain:${workspace.id}`) || []).length}{' '}
+                {lang === 'bn' ? 'ব্যাকলিংক' : 'backlinks'}
+              </span>
+            </span>
+          )}
+        </div>
       </div>
 
+      {/* MODE: TREE PLANNER */}
+      {viewMode === 'tree' && (
+        <TreePlannerPanel
+          lang={lang}
+          workspaceId={workspace.id}
+          workspaces={allWorkspaces.length > 0 ? allWorkspaces : [workspace]}
+          nodes={planNodes}
+          candidates={candidates}
+          backlinksMap={backlinksMap}
+          saving={saving}
+          onUpsertRow={onUpsertRow}
+          onDeleteRow={onDeleteRow}
+          onBulkDeleteRows={async (sheet, ids) => {
+            onBulkDeleteRows(sheet, ids);
+            return true;
+          }}
+          onBulkUpdateRows={onBulkUpdateRows}
+          onNavigate={onNavigate}
+          onPushNodeToTask={onPushNodeToTask}
+          onPushDateToCalendar={onPushDateToCalendar}
+        />
+      )}
+
+      {/* MODE: DOMAIN SMART NOTES */}
+      {viewMode === 'notes' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {lang === 'bn' ? 'ডোমেইন স্মার্ট নোটস' : 'Domain Smart Notes'}
+              </h3>
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveDomainNote({
+                    id: `kn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                    workspace_id: workspace.id,
+                    title: '',
+                    category: 'note',
+                    tags: '',
+                    content: '',
+                    mentions_json: '[]',
+                    pinned: false,
+                    is_public: false,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{lang === 'bn' ? 'নতুন নোট' : 'New Note'}</span>
+              </button>
+            </div>
+            {domainNotes.length === 0 ? (
+              <p className="py-8 text-center text-xs text-slate-500">
+                {lang === 'bn'
+                  ? 'এই ডোমেইনে এখনো কোনো স্মার্ট নোট নেই। @ মেনশন দিয়ে নোট শুরু করুন।'
+                  : 'No smart notes in this domain yet. Start one with @ mentions & / commands.'}
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                {domainNotes.map((n) => (
+                  <li
+                    key={n.id}
+                    className={`flex items-start justify-between gap-2 py-2.5 px-2 rounded-lg ${
+                      activeDomainNote?.id === n.id
+                        ? 'bg-teal-50/80 dark:bg-teal-950/50'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-900'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setActiveDomainNote({ ...n })}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {String(n.pinned) === 'true' && (
+                          <Pin className="h-3 w-3 text-teal-600" />
+                        )}
+                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                          {n.title || 'Untitled'}
+                        </p>
+                        {String(n.is_public) === 'true' && (
+                          <Globe className="h-3 w-3 text-teal-600" />
+                        )}
+                      </div>
+                      <p className="truncate text-xs text-slate-500">
+                        {stripMentionMarkup(n.content || '').slice(0, 80)}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteRow('Knowledge_Notes', n.id)}
+                      className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+            {!activeDomainNote ? (
+              <div className="py-16 text-center text-xs text-slate-500">
+                {lang === 'bn'
+                  ? 'বাম দিক থেকে একটি নোট খুলুন অথবা "নতুন নোট" ক্লিক করুন।'
+                  : 'Select a note on the left or click "New Note" to start writing with @ mentions.'}
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!activeDomainNote.title.trim()) return;
+                  const payload: KnowledgeNote = {
+                    ...activeDomainNote,
+                    workspace_id: workspace.id,
+                    mentions_json: serializeMentionsJson(activeDomainNote.content || ''),
+                    updated_at: new Date().toISOString(),
+                  };
+                  const ok = await onUpsertRow(
+                    'Knowledge_Notes',
+                    payload as unknown as Record<string, unknown>,
+                  );
+                  if (ok) setActiveDomainNote(payload);
+                }}
+                className="space-y-3"
+              >
+                <input
+                  type="text"
+                  required
+                  value={activeDomainNote.title}
+                  onChange={(e) =>
+                    setActiveDomainNote({ ...activeDomainNote, title: e.target.value })
+                  }
+                  placeholder={lang === 'bn' ? 'নোটের শিরোনাম...' : 'Note title...'}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold dark:border-slate-700 dark:bg-slate-900"
+                />
+                <RichNoteEditor
+                  lang={lang}
+                  value={activeDomainNote.content || ''}
+                  onChange={(val) => setActiveDomainNote({ ...activeDomainNote, content: val })}
+                  candidates={candidates}
+                  rows={8}
+                  onNavigate={onNavigate}
+                  onPushDateToCalendar={onPushDateToCalendar}
+                  contextTitle={activeDomainNote.title}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <div className="flex items-center gap-4 text-xs">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={
+                          activeDomainNote.pinned === true ||
+                          String(activeDomainNote.pinned) === 'true'
+                        }
+                        onChange={(e) =>
+                          setActiveDomainNote({ ...activeDomainNote, pinned: e.target.checked })
+                        }
+                      />
+                      <span>{lang === 'bn' ? 'পিন' : 'Pin'}</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={
+                          activeDomainNote.is_public === true ||
+                          String(activeDomainNote.is_public) === 'true'
+                        }
+                        onChange={(e) =>
+                          setActiveDomainNote({ ...activeDomainNote, is_public: e.target.checked })
+                        }
+                      />
+                      <span>{lang === 'bn' ? 'পাবলিক' : 'Public'}</span>
+                    </label>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Note'}</span>
+                  </button>
+                </div>
+                <BacklinksPanel
+                  lang={lang}
+                  backlinks={backlinksMap.get(`note:${activeDomainNote.id}`) || []}
+                  onNavigate={onNavigate}
+                />
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Dynamic Schema Editor Panel (Step-Up gated on server) */}
-      {showSchemaEditor && (
+      {viewMode === 'records' && showSchemaEditor && (
         <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -525,6 +827,7 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
             >
               <option value="text">Text</option>
               <option value="textarea">Long Text</option>
+              <option value="richtext">Rich Note (@ Mentions)</option>
               <option value="number">Number</option>
               <option value="currency">Currency</option>
               <option value="date">Date</option>
@@ -682,7 +985,7 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
       )}
 
       {/* Dynamic Record Form */}
-      {showRecordForm && (
+      {viewMode === 'records' && showRecordForm && (
         <form
           onSubmit={handleSaveRecord}
           className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950"
@@ -714,13 +1017,31 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
               return (
                 <div
                   key={fld.id}
-                  className={fld.field_type === 'textarea' ? 'sm:col-span-2' : ''}
+                  className={
+                    fld.field_type === 'textarea' || fld.field_type === 'richtext'
+                      ? 'sm:col-span-2'
+                      : ''
+                  }
                 >
                   <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                     {label} {isRequired && <span className="text-red-600">*</span>}
                   </label>
 
-                  {fld.field_type === 'textarea' ? (
+                  {fld.field_type === 'richtext' ? (
+                    <RichNoteEditor
+                      lang={lang}
+                      value={value}
+                      onChange={(next) =>
+                        setFormValues({ ...formValues, [fld.field_key]: next })
+                      }
+                      candidates={candidates}
+                      rows={4}
+                      compact
+                      onNavigate={onNavigate}
+                      onPushDateToCalendar={onPushDateToCalendar}
+                      contextTitle={formValues.title || formValues.name || workspace.name_en}
+                    />
+                  ) : fld.field_type === 'textarea' ? (
                     <textarea
                       rows={3}
                       required={isRequired}
@@ -791,10 +1112,18 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
               {lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Record'}
             </button>
           </div>
+          {editingRecordId && (
+            <BacklinksPanel
+              lang={lang}
+              backlinks={backlinksMap.get(`record:${workspace.id}::${editingRecordId}`) || []}
+              onNavigate={onNavigate}
+            />
+          )}
         </form>
       )}
 
       {/* Records Table */}
+      {viewMode === 'records' && (
       <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-950">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -952,6 +1281,8 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
                             <span className="font-mono text-xs">{strVal.slice(0, 10)}</span>
                           ) : fld.field_type === 'number' || fld.field_type === 'currency' ? (
                             <span className="font-mono tabular-nums">{strVal || '—'}</span>
+                          ) : fld.field_type === 'richtext' ? (
+                            <span>{stripMentionMarkup(strVal) || '—'}</span>
                           ) : (
                             strVal || '—'
                           )}
@@ -959,6 +1290,16 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
                       );
                     })}
                     <td className="py-3 text-right whitespace-nowrap">
+                      {(backlinksMap.get(`record:${workspace.id}::${rec.id}`) || []).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openEditRecord(rec)}
+                          className="mr-2 font-mono text-[11px] text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+                        >
+                          · {(backlinksMap.get(`record:${workspace.id}::${rec.id}`) || []).length}{' '}
+                          {lang === 'bn' ? 'রেফ' : 'refs'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => openEditRecord(rec)}
@@ -982,7 +1323,13 @@ export const DynamicDomainView: React.FC<DynamicDomainViewProps> = ({
             </table>
           </div>
         )}
+        <BacklinksPanel
+          lang={lang}
+          backlinks={backlinksMap.get(`domain:${workspace.id}`) || []}
+          onNavigate={onNavigate}
+        />
       </div>
+      )}
     </div>
   );
 };

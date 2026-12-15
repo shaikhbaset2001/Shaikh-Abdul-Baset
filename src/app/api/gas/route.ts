@@ -37,6 +37,9 @@ const PUBLIC_CACHE_INVALIDATING_TABS = new Set([
   'Public_Projects',
   'Public_Experience',
   'Writings',
+  'Plan_Nodes',
+  'Knowledge_Notes',
+  'Media_Index',
 ]);
 
 function requiresStepUpVerification(action: string, payload: Record<string, unknown>): boolean {
@@ -120,6 +123,9 @@ export async function POST(req: NextRequest) {
   if (
     result.ok &&
     (action === 'updatePublicProfile' ||
+      action === 'uploadMedia' ||
+      action === 'updateMedia' ||
+      action === 'deleteMedia' ||
       ((action === 'upsertRow' ||
         action === 'deleteRow' ||
         action === 'bulkDeleteRows' ||

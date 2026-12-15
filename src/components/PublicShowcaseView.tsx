@@ -10,7 +10,10 @@ import {
 } from '@/i18n/publicTranslations';
 import type {
   PublicExperienceItem,
+  PublicGalleryItem,
+  PublicNoteItem,
   PublicProjectItem,
+  PublicRoadmapItem,
   ThemeMode,
   WritingItem,
 } from '@/types/lifeos';
@@ -20,6 +23,9 @@ interface PublicShowcaseViewProps {
   initialProjects: PublicProjectItem[];
   initialExperience: PublicExperienceItem[];
   initialWritings: WritingItem[];
+  initialRoadmaps?: PublicRoadmapItem[];
+  initialNotes?: PublicNoteItem[];
+  initialGallery?: PublicGalleryItem[];
 }
 
 function safeMarkdownToHtml(md: string): string {
@@ -42,10 +48,15 @@ export const PublicShowcaseView: React.FC<PublicShowcaseViewProps> = ({
   initialProjects,
   initialExperience,
   initialWritings,
+  initialRoadmaps = [],
+  initialNotes = [],
+  initialGallery = [],
 }) => {
   const [lang, setLang] = useState<PublicLanguageCode>('en');
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [selectedArticle, setSelectedArticle] = useState<WritingItem | null>(null);
+  const [selectedNote, setSelectedNote] = useState<PublicNoteItem | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     try {
@@ -128,6 +139,30 @@ export const PublicShowcaseView: React.FC<PublicShowcaseViewProps> = ({
     );
   }, [initialWritings]);
 
+  const roadmapRoots = useMemo(() => {
+    const ids = new Set(initialRoadmaps.map((r) => r.id));
+    return initialRoadmaps.filter((r) => !r.parent_id || !ids.has(r.parent_id));
+  }, [initialRoadmaps]);
+
+  const roadmapChildrenMap = useMemo(() => {
+    const map = new Map<string, PublicRoadmapItem[]>();
+    for (const item of initialRoadmaps) {
+      if (!item.parent_id) continue;
+      const list = map.get(item.parent_id) || [];
+      list.push(item);
+      map.set(item.parent_id, list);
+    }
+    return map;
+  }, [initialRoadmaps]);
+
+  const galleryItems = useMemo(
+    () =>
+      (initialGallery || []).filter(
+        (g) => isSafeHttpUrl(g.preview_url) || isSafeHttpUrl(g.drive_url),
+      ),
+    [initialGallery],
+  );
+
   const socialLinks = useMemo(() => {
     const items: Array<{ label: string; url: string }> = [];
     if (isSafeHttpUrl(profile.website_url)) items.push({ label: 'Website', url: profile.website_url });
@@ -164,35 +199,50 @@ export const PublicShowcaseView: React.FC<PublicShowcaseViewProps> = ({
           >
             <a
               href="#about"
-              onClick={() => setSelectedArticle(null)}
+              onClick={() => {
+                setSelectedArticle(null);
+                setSelectedNote(null);
+              }}
               className="transition-colors hover:text-slate-900 dark:hover:text-white"
             >
               {t.navAbout}
             </a>
             <a
               href="#ventures"
-              onClick={() => setSelectedArticle(null)}
+              onClick={() => {
+                setSelectedArticle(null);
+                setSelectedNote(null);
+              }}
               className="transition-colors hover:text-slate-900 dark:hover:text-white"
             >
               {t.navVentures}
             </a>
             <a
               href="#experience"
-              onClick={() => setSelectedArticle(null)}
+              onClick={() => {
+                setSelectedArticle(null);
+                setSelectedNote(null);
+              }}
               className="transition-colors hover:text-slate-900 dark:hover:text-white"
             >
               {t.navExperience}
             </a>
             <a
               href="#writings"
-              onClick={() => setSelectedArticle(null)}
+              onClick={() => {
+                setSelectedArticle(null);
+                setSelectedNote(null);
+              }}
               className="transition-colors hover:text-slate-900 dark:hover:text-white"
             >
               {t.navWritings}
             </a>
             <a
               href="#contact"
-              onClick={() => setSelectedArticle(null)}
+              onClick={() => {
+                setSelectedArticle(null);
+                setSelectedNote(null);
+              }}
               className="transition-colors hover:text-slate-900 dark:hover:text-white"
             >
               {t.navContact}
@@ -272,6 +322,37 @@ export const PublicShowcaseView: React.FC<PublicShowcaseViewProps> = ({
               className="prose prose-slate dark:prose-invert max-w-none leading-relaxed"
               dangerouslySetInnerHTML={{
                 __html: safeMarkdownToHtml(selectedArticle.content_md),
+              }}
+            />
+          </article>
+        ) : selectedNote ? (
+          /* Public Knowledge Note Reader Mode */
+          <article className="mx-auto max-w-3xl space-y-6">
+            <button
+              type="button"
+              onClick={() => setSelectedNote(null)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-teal-700 uppercase hover:underline dark:text-teal-400 cursor-pointer"
+            >
+              <span>← {t.backToAll}</span>
+            </button>
+
+            <header className="space-y-3 border-b border-slate-200 pb-6 dark:border-slate-800">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <span>{selectedNote.category || 'Note'}</span>
+                {selectedNote.updated_at && (
+                  <span className="font-mono"> · {selectedNote.updated_at.slice(0, 10)}</span>
+                )}
+                {selectedNote.tags && <span> · {selectedNote.tags}</span>}
+              </div>
+              <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl dark:text-white">
+                {selectedNote.title}
+              </h1>
+            </header>
+
+            <div
+              className="prose prose-slate dark:prose-invert max-w-none leading-relaxed"
+              dangerouslySetInnerHTML={{
+                __html: safeMarkdownToHtml(selectedNote.content),
               }}
             />
           </article>
@@ -556,6 +637,192 @@ export const PublicShowcaseView: React.FC<PublicShowcaseViewProps> = ({
                 </div>
               )}
             </section>
+
+            {/* Optional: Public Roadmaps & Milestones (only rendered when owner publishes roadmap nodes) */}
+            {roadmapRoots.length > 0 && (
+              <section
+                id="roadmaps"
+                className="scroll-mt-24 border-t border-slate-200/80 pt-16 dark:border-slate-800/80"
+              >
+                <div className="mb-8 space-y-1.5">
+                  <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                    {lang === 'bn' ? 'পাবলিক রোডম্যাপ ও মাইলস্টোন' : 'Public Roadmaps & Milestones'}
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {lang === 'bn'
+                      ? 'বর্তমান লক্ষ্য, চলমান উদ্যোগ ও মাইলস্টোনগুলোর অগ্রগতি।'
+                      : 'Active initiatives and published milestones currently underway.'}
+                  </p>
+                </div>
+
+                <div className="space-y-6">
+                  {roadmapRoots.map((root) => {
+                    const children = roadmapChildrenMap.get(root.id) || [];
+                    const pct = Math.max(0, Math.min(100, Number(root.progress_pct) || 0));
+                    return (
+                      <div
+                        key={root.id}
+                        className="rounded-xl border border-slate-200/90 bg-white p-6 dark:border-slate-800 dark:bg-slate-900/60"
+                      >
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                            {root.title}
+                          </h3>
+                          <span className="font-mono text-xs tabular-nums text-teal-700 dark:text-teal-400">
+                            {pct}%{root.due_date ? ` · ${root.due_date.slice(0, 10)}` : ''}
+                          </span>
+                        </div>
+                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                          <div
+                            className="h-full rounded-full bg-teal-600 dark:bg-teal-500"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        {root.summary && (
+                          <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                            {root.summary}
+                          </p>
+                        )}
+                        {children.length > 0 && (
+                          <div className="mt-4 space-y-2.5 border-s border-slate-200 ps-4 dark:border-slate-800">
+                            {children.map((child) => (
+                              <div
+                                key={child.id}
+                                className="flex flex-wrap items-baseline justify-between gap-2 text-sm"
+                              >
+                                <span className="font-medium text-slate-800 dark:text-slate-200">
+                                  {child.title}
+                                </span>
+                                <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                                  {child.status} · {Number(child.progress_pct) || 0}%
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Optional: Public Knowledge Notes (only rendered when owner marks notes public) */}
+            {initialNotes.length > 0 && (
+              <section
+                id="notes"
+                className="scroll-mt-24 border-t border-slate-200/80 pt-16 dark:border-slate-800/80"
+              >
+                <div className="mb-8 space-y-1.5">
+                  <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                    {lang === 'bn' ? 'পাবলিক নোটস ও ব্রিফ' : 'Public Notes & Briefs'}
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {lang === 'bn'
+                      ? 'প্রকাশিত গবেষণামূলক নোট ও ভাবনা।'
+                      : 'Published working notes, frameworks, and field briefs.'}
+                  </p>
+                </div>
+
+                <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                  {initialNotes.map((note) => (
+                    <article
+                      key={note.id}
+                      className="flex flex-col justify-between gap-3 py-5 first:pt-0 sm:flex-row sm:items-baseline"
+                    >
+                      <div className="max-w-2xl space-y-1">
+                        <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                          <span>{note.category || 'Note'}</span>
+                          {note.updated_at && (
+                            <span className="font-mono"> · {note.updated_at.slice(0, 10)}</span>
+                          )}
+                          {note.tags && <span> · {note.tags}</span>}
+                        </div>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedNote(note)}
+                            className="text-start transition-colors hover:text-teal-700 dark:hover:text-teal-400 cursor-pointer"
+                          >
+                            {note.title}
+                          </button>
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNote(note)}
+                        className="shrink-0 self-start text-xs font-semibold text-teal-700 hover:underline sm:self-center dark:text-teal-400 cursor-pointer"
+                      >
+                        {t.readArticle} →
+                      </button>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Optional: Public Visual Gallery (only rendered when owner marks media/photos public) */}
+            {galleryItems.length > 0 && (
+              <section
+                id="gallery"
+                className="scroll-mt-24 border-t border-slate-200/80 pt-16 dark:border-slate-800/80"
+              >
+                <div className="mb-8 space-y-1.5">
+                  <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                    {lang === 'bn' ? 'ভিজ্যুয়াল গ্যালারি' : 'Visual Gallery'}
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {lang === 'bn'
+                      ? 'নির্বাচিত পাবলিক ছবি ও ভিজ্যুয়াল আর্কাইভ।'
+                      : 'Curated public photography and visual highlights.'}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3">
+                  {galleryItems.map((img) => {
+                    const src = isSafeHttpUrl(img.preview_url) ? img.preview_url : img.drive_url;
+                    const failed = Boolean(brokenImages[img.id]);
+                    return (
+                      <a
+                        key={img.id}
+                        href={isSafeHttpUrl(img.drive_url) ? img.drive_url : src}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="group overflow-hidden rounded-xl border border-slate-200/90 bg-white transition-colors hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700"
+                      >
+                        <div className="aspect-4/3 w-full overflow-hidden bg-slate-100 dark:bg-slate-900">
+                          {!failed && src ? (
+                            <img
+                              src={src}
+                              alt={img.file_name}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setBrokenImages((prev) => ({ ...prev, [img.id]: true }))
+                              }
+                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                              {img.file_name}
+                            </div>
+                          )}
+                        </div>
+                        <div className="px-4 py-3">
+                          <p className="truncate text-sm font-medium text-slate-900 dark:text-white">
+                            {img.file_name}
+                          </p>
+                          {img.tags && (
+                            <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                              {img.tags}
+                            </p>
+                          )}
+                        </div>
+                      </a>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {/* 5. Contact & Social Presence Section */}
             <section

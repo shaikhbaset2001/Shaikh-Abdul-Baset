@@ -198,9 +198,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const navLabel = (id: CoreNavId): string => {
     const labels: Record<CoreNavId, { bn: string; en: string }> = {
       overview: { bn: 'ওভারভিউ', en: 'Overview' },
+      planner: { bn: 'ট্রি প্ল্যানার ও নোটস', en: 'Tree Planner & Notes' },
       discipline: { bn: 'ডিসিপ্লিন ও রুটিন', en: 'Discipline & Routine' },
       finance: { bn: 'অর্থনীতি ও হিসাব', en: 'Finance & Accounts' },
       media: { bn: 'ড্রাইভ মিডিয়া ভল্ট', en: 'Drive Media Vault' },
+      google_hub: { bn: 'গুগল ওয়ার্কস্পেস হাব', en: 'Google Workspace Hub' },
       public_hub: { bn: 'পাবলিক ও সোশ্যাল হাব', en: 'Public & Social Hub' },
       settings: { bn: 'সিস্টেম সেটিংস', en: 'System Settings' },
     };
@@ -459,7 +461,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
         const exportObj = {
           exportedAt: new Date().toISOString(),
-          schemaVersion: bundle.config.schema_version || '2.2.0',
+          schemaVersion: bundle.config.schema_version || '2.3.0',
           ...bundle,
         };
         const dateStr = new Date().toISOString().slice(0, 10);
@@ -500,7 +502,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         else if (csvModule === 'Routine_Blocks') rows = bundle.routineBlocks as unknown as Array<Record<string, unknown>>;
         else if (csvModule === 'Reviews_Journal') rows = bundle.reviews as unknown as Array<Record<string, unknown>>;
         else if (csvModule === 'Goals_Milestones') rows = bundle.goals as unknown as Array<Record<string, unknown>>;
+        else if (csvModule === 'Plan_Nodes') rows = (bundle.planNodes || []) as unknown as Array<Record<string, unknown>>;
+        else if (csvModule === 'Knowledge_Notes') rows = (bundle.knowledgeNotes || []) as unknown as Array<Record<string, unknown>>;
+        else if (csvModule === 'Contacts_Directory') rows = (bundle.contacts || []) as unknown as Array<Record<string, unknown>>;
         else if (csvModule === 'Media_Index') rows = bundle.media as unknown as Array<Record<string, unknown>>;
+        else if (csvModule === 'Public_Projects') rows = bundle.publicProjects as unknown as Array<Record<string, unknown>>;
+        else if (csvModule === 'Public_Experience') rows = bundle.publicExperience as unknown as Array<Record<string, unknown>>;
         else if (csvModule === 'Writings') rows = bundle.writings as unknown as Array<Record<string, unknown>>;
         else if (csvModule === 'Social_Drafts') rows = bundle.socialDrafts as unknown as Array<Record<string, unknown>>;
         else if (csvModule.startsWith('ws:')) {
@@ -537,7 +544,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {lang === 'bn' ? 'সিস্টেম কমান্ড ও সেটিংস সেন্টার' : 'System Command & Settings Center'}
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Schema <span className="font-mono">{bundle.config.schema_version || '2.2.0'}</span> ·{' '}
+            Schema <span className="font-mono">{bundle.config.schema_version || '2.3.0'}</span> ·{' '}
             {hasPin
               ? lang === 'bn'
                 ? '৬-ডিজিট পিন সক্রিয়'
@@ -1604,6 +1611,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <option value="Routine_Blocks">Routine_Blocks</option>
                 <option value="Reviews_Journal">Reviews_Journal</option>
                 <option value="Goals_Milestones">Goals_Milestones</option>
+                <option value="Plan_Nodes">Plan_Nodes</option>
+                <option value="Knowledge_Notes">Knowledge_Notes</option>
+                <option value="Contacts_Directory">Contacts_Directory</option>
                 <option value="Media_Index">Media_Index</option>
                 <option value="Public_Projects">Public_Projects</option>
                 <option value="Public_Experience">Public_Experience</option>
@@ -1634,7 +1644,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-6 dark:border-slate-800 dark:bg-slate-900">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {lang === 'bn' ? 'Google Apps Script (Code.gs v2.2.0) গাইড ও কোড' : 'Google Apps Script (Code.gs v2.2.0)'}
+                {lang === 'bn' ? 'Google Apps Script (Code.gs v2.3.0) গাইড ও কোড' : 'Google Apps Script (Code.gs v2.3.0)'}
               </h3>
               <button
                 type="button"

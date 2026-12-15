@@ -1,10 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  CalendarPlus,
+  CheckSquare,
+  Cloud,
   Flame,
   FolderOpen,
+  GitBranch,
   Globe,
   Layers,
   LayoutDashboard,
@@ -24,10 +28,21 @@ import {
   bootstrapLifeOS,
   callGas,
   clearStepUpToken,
+  createGoogleCalendarEvent,
+  createGoogleTask,
   fetchAuthStatus,
+  fetchGoogleContacts,
   isStepUpActive,
   setAuthToken,
 } from '@/lib/api';
+import {
+  clearGoogleAccessToken,
+  signInWithGoogleWorkspace,
+  signOutGoogleWorkspace,
+  subscribeGoogleAuth,
+  type GoogleUserSummary,
+} from '@/lib/googleAuth';
+import { buildBacklinksIndex, buildMentionCatalog } from '@/lib/mentions';
 import {
   getInactivityTimeoutMinutes,
   getLayoutPreferences,
@@ -36,10 +51,13 @@ import { WorkspaceIcon } from '@/lib/workspaceIcons';
 import { pickLabel, t } from '@/i18n/translations';
 import type {
   ActiveNavId,
+  ContactRecord,
   CoreNavId,
+  GoogleCalendarEvent,
   LangMode,
   LifeOSBundle,
   MediaItem,
+  PlanNode,
   SchemaField,
   SidebarGroup,
   ThemeMode,
@@ -48,10 +66,12 @@ import type {
 import { AuthGate } from '@/components/AuthGate';
 import { SetupAssistant } from '@/components/SetupAssistant';
 import { OverviewView } from '@/components/OverviewView';
+import { KnowledgeHubView } from '@/components/KnowledgeHubView';
 import { DisciplineView } from '@/components/DisciplineView';
 import { FinanceView } from '@/components/FinanceView';
 import { DynamicDomainView } from '@/components/DynamicDomainView';
 import { MediaVaultView } from '@/components/MediaVaultView';
+import { GoogleWorkspaceHubView } from '@/components/GoogleWorkspaceHubView';
 import { PublicSocialHubView } from '@/components/PublicSocialHubView';
 import { WorkspaceModal } from '@/components/WorkspaceModal';
 import { SidebarGroupModal } from '@/components/SidebarGroupModal';
@@ -62,6 +82,10 @@ import { GlobalSearchModal } from '@/components/GlobalSearchModal';
 interface InternalStepUpState extends StepUpRequestOptions {
   onCancel?: () => void;
 }
+
+type PendingGoogleAction =
+  | { kind: 'calendar'; dateIso: string; title: string }
+  | { kind: 'task'; node: PlanNode };
 
 export function DashboardShell() {
   const router = useRouter();
@@ -89,6 +113,14 @@ export function DashboardShell() {
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [pendingStepUp, setPendingStepUp] = useState<InternalStepUpState | null>(null);
+
+  // Memory-only Google Workspace OAuth state (never persisted in browser storage)
+  const [googleUser, setGoogleUser] = useState<GoogleUserSummary | null>(null);
+  const [googleToken, setGoogleToken] = useState<string | null>(null);
+  const [liveGoogleContacts, setLiveGoogleContacts] = useState<ContactRecord[]>([]);
+  const [liveCalendarEvents, setLiveCalendarEvents] = useState<GoogleCalendarEvent[]>([]);
+  const [pendingGoogleAction, setPendingGoogleAction] = useState<PendingGoogleAction | null>(null);
+  const [googleActionBusy, setGoogleActionBusy] = useState(false);
 
   const currencyInitializedRef = useRef(false);
   const langOverrideRef = useRef(false);
@@ -202,12 +234,75 @@ export function DashboardShell() {
     }
   }, [authenticated, syncData]);
 
+  // Subscribe to Firebase Google Auth state (only inside authenticated /admin)
+  useEffect(() => {
+    if (!authenticated) return;
+    const unsub = subscribeGoogleAuth((user, accessToken) => {
+      setGoogleUser(user);
+      setGoogleToken(accessToken);
+      if (!user) {
+        setLiveGoogleContacts([]);
+        setLiveCalendarEvents([]);
+      }
+    });
+    return () => unsub();
+  }, [authenticated]);
+
+  const handleGoogleConnect = useCallback(async () => {
+    try {
+      const { user, accessToken } = await signInWithGoogleWorkspace();
+      setGoogleUser(user);
+      setGoogleToken(accessToken);
+      showToast(
+        lang === 'bn'
+          ? `Google Workspace সংযুক্ত হয়েছে (${user.email})`
+          : `Connected Google Workspace (${user.email})`,
+      );
+      // Preload live Google Contacts so @contact mentions work immediately everywhere
+      const res = await fetchGoogleContacts(accessToken);
+      if (res.ok && res.contacts) {
+        setLiveGoogleContacts(res.contacts);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in cancelled.';
+      showToast(msg);
+    }
+  }, [lang, showToast]);
+
+  const handleGoogleDisconnect = useCallback(async () => {
+    try {
+      await signOutGoogleWorkspace();
+    } finally {
+      setGoogleUser(null);
+      setGoogleToken(null);
+      setLiveGoogleContacts([]);
+      setLiveCalendarEvents([]);
+      showToast(lang === 'bn' ? 'Google Workspace বিচ্ছিন্ন করা হয়েছে' : 'Disconnected Google Workspace');
+    }
+  }, [lang, showToast]);
+
+  const handleGoogleTokenExpired = useCallback(() => {
+    clearGoogleAccessToken();
+    setGoogleToken(null);
+    showToast(
+      lang === 'bn'
+        ? 'Google সেশন মেয়াদোত্তীর্ণ হয়েছে। পুনরায় কানেক্ট করুন।'
+        : 'Google OAuth token expired. Please reconnect Google Workspace.',
+    );
+  }, [lang, showToast]);
+
   const handleLogout = useCallback(() => {
     clearStepUpToken();
+    clearGoogleAccessToken();
     setAuthToken(null);
     setAuthenticated(false);
     setPendingStepUp(null);
+    setPendingGoogleAction(null);
     setShowGlobalSearch(false);
+    setGoogleUser(null);
+    setGoogleToken(null);
+    setLiveGoogleContacts([]);
+    setLiveCalendarEvents([]);
     setBundle(null);
   }, []);
 
@@ -354,24 +449,26 @@ export function DashboardShell() {
     return exec();
   };
 
-  const handleBulkDeleteRows = (sheetName: string, ids: string[]) => {
-    if (ids.length === 0) return;
-    requestStepUp({
-      title: lang === 'bn' ? `বাল্ক ডিলিট (${ids.length}টি)` : `Bulk Delete (${ids.length} rows)`,
-      description:
-        lang === 'bn'
-          ? `${sheetName} থেকে নির্বাচিত ${ids.length}টি রেকর্ড স্থায়ীভাবে মুছে ফেলা হবে।`
-          : `Permanently delete ${ids.length} selected record(s) from ${sheetName}.`,
-      actionLabel: `bulk_delete_${sheetName}`,
-      confirmPhrase: 'DELETE',
-      dangerMode: true,
-      onExecute: async () => {
+  const handleBulkDeleteRowsAsync = (sheetName: string, ids: string[]): Promise<boolean> => {
+    if (ids.length === 0) return Promise.resolve(false);
+    return runWithStepUpResult(
+      {
+        title: lang === 'bn' ? `বাল্ক ডিলিট (${ids.length}টি)` : `Bulk Delete (${ids.length} rows)`,
+        description:
+          lang === 'bn'
+            ? `${sheetName} থেকে নির্বাচিত ${ids.length}টি রেকর্ড স্থায়ীভাবে মুছে ফেলা হবে।`
+            : `Permanently delete ${ids.length} selected record(s) from ${sheetName}.`,
+        actionLabel: `bulk_delete_${sheetName}`,
+        confirmPhrase: 'DELETE',
+        dangerMode: true,
+      },
+      async () => {
         setSaving(true);
         try {
           const res = await callGas('bulkDeleteRows', { sheetName, ids });
           if (!res.ok) {
             showToast(res.error || 'Bulk delete failed');
-            return;
+            return false;
           }
           await syncData();
           showToast(
@@ -379,11 +476,16 @@ export function DashboardShell() {
               ? `${ids.length}টি রেকর্ড মুছে ফেলা হয়েছে`
               : `Deleted ${ids.length} records`,
           );
+          return true;
         } finally {
           setSaving(false);
         }
       },
-    });
+    );
+  };
+
+  const handleBulkDeleteRows = (sheetName: string, ids: string[]) => {
+    void handleBulkDeleteRowsAsync(sheetName, ids);
   };
 
   const handleBulkUpdateRows = async (
@@ -759,6 +861,85 @@ export function DashboardShell() {
     );
   };
 
+  const handlePushDateToCalendar = useCallback((dateIso: string, contextTitle?: string) => {
+    setPendingGoogleAction({
+      kind: 'calendar',
+      dateIso,
+      title: (contextTitle || '').trim() || `LifeOS Reminder (${dateIso})`,
+    });
+  }, []);
+
+  const handlePushNodeToTask = useCallback((node: PlanNode) => {
+    setPendingGoogleAction({ kind: 'task', node });
+  }, []);
+
+  const executePendingGoogleAction = async () => {
+    if (!pendingGoogleAction || !googleToken) return;
+    setGoogleActionBusy(true);
+    try {
+      if (pendingGoogleAction.kind === 'calendar') {
+        const day = pendingGoogleAction.dateIso.slice(0, 10);
+        const res = await createGoogleCalendarEvent(googleToken, {
+          summary: pendingGoogleAction.title,
+          description: 'Scheduled from LifeOS Command Center',
+          startIso: `${day}T09:00:00Z`,
+          allDayDate: day,
+        });
+        if (res.googleTokenExpired) {
+          handleGoogleTokenExpired();
+          return;
+        }
+        if (!res.ok) {
+          showToast(res.error || 'Failed to add Calendar event');
+          return;
+        }
+        showToast(
+          lang === 'bn'
+            ? 'Google Calendar-এ ইভেন্ট যোগ হয়েছে'
+            : 'Event added to Google Calendar',
+        );
+        setPendingGoogleAction(null);
+      } else {
+        const node = pendingGoogleAction.node;
+        const res = await createGoogleTask(googleToken, {
+          title: node.title,
+          notes: node.rich_content ? node.rich_content.slice(0, 1000) : `LifeOS Plan Node (${node.node_type})`,
+          due: node.due_date ? node.due_date.slice(0, 10) : undefined,
+        });
+        if (res.googleTokenExpired) {
+          handleGoogleTokenExpired();
+          return;
+        }
+        if (!res.ok) {
+          showToast(res.error || 'Failed to push Google Task');
+          return;
+        }
+        if (res.task?.id) {
+          await handleUpsertRow('Plan_Nodes', {
+            ...node,
+            google_task_id: res.task.id,
+          });
+        }
+        showToast(
+          lang === 'bn' ? 'Google Tasks-এ পুশ সম্পন্ন' : 'Pushed plan node to Google Tasks',
+        );
+        setPendingGoogleAction(null);
+      }
+    } finally {
+      setGoogleActionBusy(false);
+    }
+  };
+
+  const mentionCandidates = useMemo(
+    () => (bundle ? buildMentionCatalog(bundle, liveGoogleContacts, lang) : []),
+    [bundle, liveGoogleContacts, lang],
+  );
+
+  const backlinksMap = useMemo(
+    () => (bundle ? buildBacklinksIndex(bundle, lang) : new Map()),
+    [bundle, lang],
+  );
+
   const openPublicRoute = () => {
     router.push('/');
   };
@@ -795,9 +976,11 @@ export function DashboardShell() {
 
   const coreNavMeta: Record<CoreNavId, { icon: typeof LayoutDashboard; label: string }> = {
     overview: { icon: LayoutDashboard, label: t(lang, 'overview') },
+    planner: { icon: GitBranch, label: t(lang, 'planner') },
     discipline: { icon: Flame, label: t(lang, 'discipline') },
     finance: { icon: Wallet, label: t(lang, 'finance') },
     media: { icon: FolderOpen, label: t(lang, 'media') },
+    google_hub: { icon: Cloud, label: t(lang, 'googleHub') },
     public_hub: { icon: Globe, label: t(lang, 'publicHub') },
     settings: { icon: Settings, label: t(lang, 'settings') },
   };
@@ -845,9 +1028,11 @@ export function DashboardShell() {
 
   const currentBreadcrumb = (() => {
     if (activeNav === 'overview') return t(lang, 'overview');
+    if (activeNav === 'planner') return t(lang, 'planner');
     if (activeNav === 'discipline') return t(lang, 'discipline');
     if (activeNav === 'finance') return t(lang, 'finance');
     if (activeNav === 'media') return t(lang, 'media');
+    if (activeNav === 'google_hub') return t(lang, 'googleHub');
     if (activeNav === 'public_hub') return t(lang, 'publicHub');
     if (activeNav === 'settings') return t(lang, 'settings');
     if (selectedWorkspace)
@@ -1146,16 +1331,38 @@ export function DashboardShell() {
                 />
               )}
 
+              {activeNav === 'planner' && (
+                <KnowledgeHubView
+                  lang={lang}
+                  workspaces={activeWorkspaces}
+                  planNodes={bundle.planNodes || []}
+                  notes={bundle.knowledgeNotes || []}
+                  candidates={mentionCandidates}
+                  backlinksMap={backlinksMap}
+                  saving={saving}
+                  onUpsertRow={handleUpsertRow}
+                  onDeleteRow={handleDeleteRow}
+                  onBulkDeleteRows={handleBulkDeleteRowsAsync}
+                  onBulkUpdateRows={handleBulkUpdateRows}
+                  onNavigate={setActiveNav}
+                  onPushNodeToTask={handlePushNodeToTask}
+                  onPushDateToCalendar={handlePushDateToCalendar}
+                />
+              )}
+
               {activeNav === 'discipline' && (
                 <DisciplineView
                   lang={lang}
                   bundle={bundle}
+                  candidates={mentionCandidates}
                   saving={saving}
                   onUpsertRow={handleUpsertRow}
                   onDeleteRow={handleDeleteRow}
                   onBulkDeleteRows={handleBulkDeleteRows}
                   onBulkUpdateRows={handleBulkUpdateRows}
                   onToggleHabitLog={handleToggleHabitLog}
+                  onNavigate={setActiveNav}
+                  onPushDateToCalendar={handlePushDateToCalendar}
                 />
               )}
 
@@ -1163,6 +1370,7 @@ export function DashboardShell() {
                 <FinanceView
                   lang={lang}
                   bundle={bundle}
+                  backlinksMap={backlinksMap}
                   displayCurrency={displayCurrency}
                   saving={saving}
                   onChangeCurrency={setDisplayCurrency}
@@ -1171,6 +1379,7 @@ export function DashboardShell() {
                   onBulkDeleteRows={handleBulkDeleteRows}
                   onBulkUpdateRows={handleBulkUpdateRows}
                   onUpdateConfig={handleUpdateConfig}
+                  onNavigate={setActiveNav}
                 />
               )}
 
@@ -1183,6 +1392,28 @@ export function DashboardShell() {
                   onUpdateMedia={handleUpdateMedia}
                   onDeleteMedia={handleDeleteMedia}
                   onBulkDeleteMedia={handleBulkDeleteMedia}
+                />
+              )}
+
+              {activeNav === 'google_hub' && (
+                <GoogleWorkspaceHubView
+                  lang={lang}
+                  workspaces={activeWorkspaces}
+                  sheetContacts={bundle.contacts || []}
+                  routineBlocks={bundle.routineBlocks || []}
+                  backlinksMap={backlinksMap}
+                  googleUser={googleUser}
+                  googleToken={googleToken}
+                  liveContacts={liveGoogleContacts}
+                  liveCalendarEvents={liveCalendarEvents}
+                  saving={saving}
+                  onGoogleConnect={handleGoogleConnect}
+                  onGoogleDisconnect={handleGoogleDisconnect}
+                  onUpdateLiveContacts={setLiveGoogleContacts}
+                  onUpdateLiveCalendarEvents={setLiveCalendarEvents}
+                  onTokenExpired={handleGoogleTokenExpired}
+                  onUpsertRow={handleUpsertRow}
+                  onNavigate={setActiveNav}
                 />
               )}
 
@@ -1221,9 +1452,14 @@ export function DashboardShell() {
                 <DynamicDomainView
                   lang={lang}
                   workspace={selectedWorkspace}
+                  allWorkspaces={activeWorkspaces}
                   groups={sidebarGroups}
                   fields={bundle.schemas.filter((s) => s.workspace_id === selectedWorkspace.id)}
                   records={bundle.domainRecords[selectedWorkspace.id] || []}
+                  planNodes={bundle.planNodes || []}
+                  knowledgeNotes={bundle.knowledgeNotes || []}
+                  candidates={mentionCandidates}
+                  backlinksMap={backlinksMap}
                   saving={saving}
                   onUpsertRow={handleUpsertRow}
                   onDeleteRow={handleDeleteRow}
@@ -1234,6 +1470,9 @@ export function DashboardShell() {
                   onUpdateWorkspace={handleUpdateWorkspace}
                   onArchiveWorkspace={handleArchiveWorkspace}
                   onPermanentDeleteWorkspace={handlePermanentDeleteWorkspace}
+                  onNavigate={setActiveNav}
+                  onPushNodeToTask={handlePushNodeToTask}
+                  onPushDateToCalendar={handlePushDateToCalendar}
                 />
               )}
             </>
@@ -1269,9 +1508,105 @@ export function DashboardShell() {
           open={showGlobalSearch}
           lang={lang}
           bundle={bundle}
+          liveGoogleContacts={liveGoogleContacts}
           onClose={() => setShowGlobalSearch(false)}
           onNavigate={setActiveNav}
         />
+      )}
+
+      {pendingGoogleAction && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => !googleActionBusy && setPendingGoogleAction(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-950"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg border border-slate-200 p-2 text-teal-700 dark:border-slate-800 dark:text-teal-400">
+                {pendingGoogleAction.kind === 'calendar' ? (
+                  <CalendarPlus className="h-4 w-4" />
+                ) : (
+                  <CheckSquare className="h-4 w-4" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {pendingGoogleAction.kind === 'calendar'
+                    ? lang === 'bn'
+                      ? 'Google Calendar-এ ইভেন্ট যোগ করুন'
+                      : 'Add Event to Google Calendar'
+                    : lang === 'bn'
+                      ? 'Google Tasks-এ পুশ করুন'
+                      : 'Push Node to Google Tasks'}
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                  {pendingGoogleAction.kind === 'calendar'
+                    ? lang === 'bn'
+                      ? `"${pendingGoogleAction.title}" (${pendingGoogleAction.dateIso}) আপনার Google Calendar-এ তৈরি করা হবে।`
+                      : `Create "${pendingGoogleAction.title}" on ${pendingGoogleAction.dateIso} in your primary Google Calendar.`
+                    : lang === 'bn'
+                      ? `"${pendingGoogleAction.node.title}" আপনার Google Tasks তালিকায় যোগ করা হবে।`
+                      : `Create "${pendingGoogleAction.node.title}" in your default Google Tasks list.`}
+                </p>
+              </div>
+            </div>
+
+            {!googleToken ? (
+              <div className="mt-4 space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900">
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  {lang === 'bn'
+                    ? 'এই কাজটির জন্য প্রথমে Google Workspace অ্যাকাউন্ট কানেক্ট করুন।'
+                    : 'Connect your Google Workspace account first to authorize this write.'}
+                </p>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingGoogleAction(null)}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await handleGoogleConnect();
+                    }}
+                    className="rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'Sign in with Google' : 'Sign in with Google'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={googleActionBusy}
+                  onClick={() => setPendingGoogleAction(null)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={googleActionBusy}
+                  onClick={executePendingGoogleAction}
+                  className="rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 dark:bg-teal-600 cursor-pointer"
+                >
+                  {googleActionBusy
+                    ? lang === 'bn'
+                      ? 'প্রক্রিয়াধীন...'
+                      : 'Sending...'
+                    : lang === 'bn'
+                      ? 'নিশ্চিত করুন'
+                      : 'Confirm & Write'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       <StepUpModal

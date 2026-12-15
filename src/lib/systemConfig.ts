@@ -33,9 +33,11 @@ export const DEFAULT_DISCIPLINE_PRIORITIES = ['high', 'medium', 'low'];
 
 export const DEFAULT_CORE_NAV_ORDER: CoreNavId[] = [
   'overview',
+  'planner',
   'discipline',
   'finance',
   'media',
+  'google_hub',
   'public_hub',
   'settings',
 ];
